@@ -95,12 +95,12 @@ impl Env {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        // A command that fails early exits without reading its input, and
+        // writing to it then breaks the pipe.
+        let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+        if let Err(err) = written {
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe, "{err}");
+        }
         child.wait_with_output().unwrap()
     }
 
