@@ -93,8 +93,8 @@ impl Store {
     pub fn save_live(&self, name: &str, paths: &Paths) -> Result<(), String> {
         self.create(name)?;
         let dir = self.dir(name);
-        for (file, live) in SESSION_FILES.iter().zip(&paths.live) {
-            match read_optional(live)? {
+        for file in SESSION_FILES {
+            match paths.read_live(file)? {
                 Some(bytes) => write_private(&dir.join(file), &bytes)?,
                 None => remove_optional(&dir.join(file))?,
             }
@@ -106,10 +106,10 @@ impl Store {
     /// session is removed from the live files.
     pub fn restore(&self, name: &str, paths: &Paths) -> Result<(), String> {
         let dir = self.dir(name);
-        for (file, live) in SESSION_FILES.iter().zip(&paths.live) {
+        for file in SESSION_FILES {
             match read_optional(&dir.join(file))? {
-                Some(bytes) => write_private(live, &bytes)?,
-                None => remove_optional(live)?,
+                Some(bytes) => paths.write_live(file, &bytes)?,
+                None => paths.remove_live(file)?,
             }
         }
         Ok(())
@@ -124,6 +124,40 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keychain::tests::fake_keychain;
+    use crate::paths::Credentials;
+    use tempfile::TempDir;
+
+    #[test]
+    fn sessions_round_trip_through_the_keychain() {
+        let dir = TempDir::new().unwrap();
+        let keychain = fake_keychain(dir.path());
+        let paths = Paths {
+            credentials: Credentials::Keychain(keychain),
+            claude_json: dir.path().join(".claude.json"),
+            settings: dir.path().join("settings.json"),
+            store: dir.path().join("store"),
+        };
+        let store = Store::new(paths.store.clone());
+        paths.credentials.write(br#"{"token":"one"}"#).unwrap();
+        fs::write(&paths.claude_json, "{}").unwrap();
+
+        store.save_live("one", &paths).unwrap();
+        store.create("empty").unwrap();
+        store.restore("empty", &paths).unwrap();
+        assert_eq!(paths.credentials.read().unwrap(), None);
+        assert!(!paths.claude_json.exists());
+
+        store.restore("one", &paths).unwrap();
+        assert_eq!(
+            paths.credentials.read().unwrap(),
+            Some(br#"{"token":"one"}"#.to_vec())
+        );
+        assert_eq!(
+            store.file("one", ".credentials.json").unwrap(),
+            Some(br#"{"token":"one"}"#.to_vec())
+        );
+    }
 
     #[test]
     fn accepts_simple_names() {

@@ -5,7 +5,7 @@ use std::process::Command as Process;
 
 use crate::cli::{Byok, Command};
 use crate::edits;
-use crate::fsutil::{read_optional, remove_optional, write_private};
+use crate::fsutil::{read_optional, write_private};
 use crate::menu;
 use crate::paths::Paths;
 use crate::providers::{PROVIDERS, Provider};
@@ -71,10 +71,10 @@ fn new(
         Some(Byok::Provider(provider)) => Some(provider),
         Some(Byok::Menu) => Some(choose_provider()?),
     };
-    let claude_json = read_optional(paths.claude_json())?
+    let claude_json = read_optional(&paths.claude_json)?
         .map(|bytes| edits::log_out(&bytes))
         .transpose()?;
-    let settings = read_optional(paths.settings())?;
+    let settings = read_optional(&paths.settings)?;
     let settings = match provider {
         Some(provider) => {
             let key = read_api_key(provider.name)?;
@@ -92,12 +92,12 @@ fn new(
 
     store.save_live(&active, paths)?;
     store.create(name)?;
-    remove_optional(paths.credentials())?;
+    paths.credentials.remove()?;
     if let Some(bytes) = claude_json {
-        write_private(paths.claude_json(), &bytes)?;
+        write_private(&paths.claude_json, &bytes)?;
     }
     if let Some(bytes) = settings {
-        write_private(paths.settings(), &bytes)?;
+        write_private(&paths.settings, &bytes)?;
     }
     store.set_active(name)?;
 
@@ -142,7 +142,7 @@ fn check_account(store: &Store, paths: &Paths, active: &str, force: bool) -> Res
     if force {
         return Ok(());
     }
-    let live = read_optional(paths.claude_json())?.unwrap_or_default();
+    let live = read_optional(&paths.claude_json)?.unwrap_or_default();
     let saved = store.file(active, ".claude.json")?.unwrap_or_default();
     match (edits::account_uuid(&live), edits::account_uuid(&saved)) {
         (Some(live_uuid), Some(saved_uuid)) if live_uuid != saved_uuid => Err(format!(
@@ -164,8 +164,8 @@ fn list(store: &Store, paths: &Paths) -> Result<(), String> {
         // The live session's saved copy may be stale: describe the live files.
         let (claude_json, settings) = if name == active {
             (
-                read_optional(paths.claude_json())?,
-                read_optional(paths.settings())?,
+                read_optional(&paths.claude_json)?,
+                read_optional(&paths.settings)?,
             )
         } else {
             (
