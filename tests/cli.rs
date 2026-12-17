@@ -408,7 +408,7 @@ fn deepseek_session_round_trip() {
     let personal = env.snapshot();
     assert_ok(&env.run(&["setup", "personal"]));
 
-    let out = env.run_with_stdin(&["new", "ds", "--deepseek"], "sk-secret-key\n");
+    let out = env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "sk-secret-key\n");
     assert_ok(&out);
     assert!(!stdout(&out).contains("sk-secret-key"));
     assert!(!stderr(&out).contains("sk-secret-key"));
@@ -439,7 +439,7 @@ fn deepseek_model_can_be_chosen_and_settings_are_created_when_missing() {
     assert_ok(&env.run(&["setup", "personal"]));
 
     assert_ok(&env.run_with_stdin(
-        &["new", "ds", "--deepseek", "--model", "deepseek-v4-pro"],
+        &["new", "ds", "--byok=deepseek", "--model", "deepseek-v4-pro"],
         "sk-key\n",
     ));
 
@@ -456,7 +456,7 @@ fn new_oauth_session_after_deepseek_drops_deepseek_env() {
     let env = Env::new();
     env.login("personal", "t1");
     assert_ok(&env.run(&["setup", "personal"]));
-    assert_ok(&env.run_with_stdin(&["new", "ds", "--deepseek"], "sk-key\n"));
+    assert_ok(&env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "sk-key\n"));
 
     assert_ok(&env.run(&["new", "work"]));
 
@@ -474,9 +474,79 @@ fn deepseek_without_a_key_changes_nothing() {
     assert_ok(&env.run(&["setup", "personal"]));
     let before = env.snapshot();
 
-    assert_fails(&env.run_with_stdin(&["new", "ds", "--deepseek"], "\n"));
+    assert_fails(&env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "\n"));
     assert_eq!(env.snapshot(), before);
     assert!(!env.store().join("sessions/ds").exists());
+}
+
+#[test]
+fn byok_menu_without_a_terminal_lists_providers_and_changes_nothing() {
+    let env = Env::new();
+    env.login("personal", "t1");
+    assert_ok(&env.run(&["setup", "personal"]));
+    let before = env.snapshot();
+
+    let out = env.run_with_stdin(&["new", "ds", "--byok"], "sk-key\n");
+    assert_fails(&out);
+    assert!(
+        stderr(&out).contains("--byok=<provider>"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("deepseek"), "{}", stderr(&out));
+    assert_eq!(env.snapshot(), before);
+    assert!(!env.store().join("sessions/ds").exists());
+}
+
+#[test]
+fn unknown_provider_is_a_usage_error() {
+    let env = Env::new();
+    let out = env.run(&["new", "x", "--byok=nope"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn a_new_provider_session_drops_the_previous_providers_settings() {
+    let env = Env::new();
+    env.login("personal", "t1");
+    assert_ok(&env.run(&["setup", "personal"]));
+    assert_ok(&env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "sk-ds\n"));
+
+    assert_ok(&env.run_with_stdin(&["new", "z", "--byok=glm"], "sk-glm\n"));
+
+    let settings = json(&env.settings());
+    assert_eq!(
+        settings["env"]["ANTHROPIC_BASE_URL"],
+        "https://api.z.ai/api/anthropic"
+    );
+    assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-glm");
+    assert!(settings["env"].get("ANTHROPIC_MODEL").is_none());
+    assert!(settings["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    assert_eq!(settings["env"]["MY_VAR"], "personal");
+}
+
+#[test]
+fn anthropic_api_key_session() {
+    let env = Env::new();
+    env.login("personal", "t1");
+    assert_ok(&env.run(&["setup", "personal"]));
+
+    let out = env.run_with_stdin(&["new", "api", "--byok=anthropic"], "sk-ant-key\n");
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("Anthropic API key"),
+        "{}",
+        stdout(&out)
+    );
+
+    let settings = json(&env.settings());
+    assert_eq!(settings["env"]["ANTHROPIC_API_KEY"], "sk-ant-key");
+    assert!(settings["env"].get("ANTHROPIC_BASE_URL").is_none());
+    let list = stdout(&env.run(&["list"]));
+    assert!(
+        list.contains("* api") && list.contains("Anthropic API key"),
+        "{list}"
+    );
 }
 
 // --- list, current, remove -------------------------------------------------
@@ -486,7 +556,7 @@ fn list_shows_sessions_accounts_and_the_live_one() {
     let env = Env::new();
     env.login("personal", "t1");
     assert_ok(&env.run(&["setup", "personal"]));
-    assert_ok(&env.run_with_stdin(&["new", "ds", "--deepseek"], "sk-key\n"));
+    assert_ok(&env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "sk-key\n"));
     assert_ok(&env.run(&["new", "work"]));
     env.login("work", "t2");
     assert_ok(&env.run(&["load", "personal"]));

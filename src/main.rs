@@ -2,7 +2,9 @@ mod cli;
 mod commands;
 mod edits;
 mod fsutil;
+mod menu;
 mod paths;
+mod providers;
 mod store;
 
 use std::process::ExitCode;

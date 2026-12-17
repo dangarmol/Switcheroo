@@ -1,43 +1,10 @@
-//! The few edits inside Claude Code's files: logging out locally, the DeepSeek
-//! `env` keys, and reading the account for display and the safety check.
+//! The few edits inside Claude Code's files: logging out locally, a
+//! provider's `env` keys, and reading the account for display and the safety
+//! check.
 
 use serde_json::{Map, Value, json};
 
-pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/anthropic";
-
-/// DeepSeek's documented Claude Code settings (api-docs.deepseek.com,
-/// "Integrate with Claude Code"), apart from the base URL and the key.
-const DEEPSEEK_SETTINGS: [(&str, &str); 7] = [
-    ("ANTHROPIC_MODEL", "deepseek-flash[1m]"),
-    ("ANTHROPIC_DEFAULT_OPUS_MODEL", "deepseek-flash[1m]"),
-    ("ANTHROPIC_DEFAULT_SONNET_MODEL", "deepseek-flash[1m]"),
-    ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash"),
-    ("CLAUDE_CODE_SUBAGENT_MODEL", "deepseek-flash"),
-    ("CLAUDE_CODE_EFFORT_LEVEL", "max"),
-    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "786432"),
-];
-
-/// The settings that name a model; `--model` replaces all of them.
-const MODEL_KEYS: [&str; 5] = [
-    "ANTHROPIC_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "CLAUDE_CODE_SUBAGENT_MODEL",
-];
-
-/// The `env` keys a DeepSeek session sets, and an OAuth session must not have.
-const DEEPSEEK_ENV_KEYS: [&str; 9] = [
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "CLAUDE_CODE_SUBAGENT_MODEL",
-    "CLAUDE_CODE_EFFORT_LEVEL",
-    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-];
+use crate::providers::{self, PROVIDERS, Provider};
 
 fn parse_object(text: &[u8], what: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_slice(text) {
@@ -61,14 +28,19 @@ pub fn log_out(claude_json: &[u8]) -> Result<Vec<u8>, String> {
     Ok(to_bytes(map))
 }
 
-/// `settings.json` with the DeepSeek `env` keys removed. An `env` object left
+/// Removes every provider key from `env`.
+fn clear_provider_keys(env: &mut Map<String, Value>) {
+    for key in providers::managed_keys() {
+        env.shift_remove(key);
+    }
+}
+
+/// `settings.json` without any provider's `env` keys. An `env` object left
 /// empty is removed too.
-pub fn remove_deepseek_env(settings: &[u8]) -> Result<Vec<u8>, String> {
+pub fn remove_provider_env(settings: &[u8]) -> Result<Vec<u8>, String> {
     let mut map = parse_object(settings, "settings.json")?;
     if let Some(Value::Object(env)) = map.get_mut("env") {
-        for key in DEEPSEEK_ENV_KEYS {
-            env.shift_remove(key);
-        }
+        clear_provider_keys(env);
         if env.is_empty() {
             map.shift_remove("env");
         }
@@ -76,10 +48,11 @@ pub fn remove_deepseek_env(settings: &[u8]) -> Result<Vec<u8>, String> {
     Ok(to_bytes(map))
 }
 
-/// `settings.json` (created if `None`) with the DeepSeek `env` keys set.
-/// `model`, if given, replaces every model setting.
-pub fn add_deepseek_env(
+/// `settings.json` (created if `None`) set up for `provider` with `key`;
+/// keys of any previous provider are removed first.
+pub fn add_provider_env(
     settings: Option<&[u8]>,
+    provider: &Provider,
     key: &str,
     model: Option<&str>,
 ) -> Result<Vec<u8>, String> {
@@ -91,16 +64,22 @@ pub fn add_deepseek_env(
     let Value::Object(env) = env else {
         return Err("settings.json: env is not a JSON object".into());
     };
-    env.insert("ANTHROPIC_BASE_URL".into(), DEEPSEEK_BASE_URL.into());
-    env.insert("ANTHROPIC_AUTH_TOKEN".into(), key.into());
-    for (name, value) in DEEPSEEK_SETTINGS {
-        let value = match model {
-            Some(model) if MODEL_KEYS.contains(&name) => model,
-            _ => value,
-        };
+    clear_provider_keys(env);
+    for (name, value) in provider.env(key, model) {
         env.insert(name.into(), value.into());
     }
     Ok(to_bytes(map))
+}
+
+/// The provider `settings.json` points Claude Code at, if any.
+pub fn provider_of(settings: &[u8]) -> Option<&'static Provider> {
+    let value: Value = serde_json::from_slice(settings).ok()?;
+    let env = &value["env"];
+    match env["ANTHROPIC_BASE_URL"].as_str() {
+        Some(url) => PROVIDERS.iter().find(|p| p.base_url == Some(url)),
+        None if env["ANTHROPIC_API_KEY"].is_string() => providers::find("anthropic"),
+        None => None,
+    }
 }
 
 fn account_field(claude_json: &[u8], field: &str) -> Option<String> {
@@ -118,12 +97,6 @@ pub fn account_email(claude_json: &[u8]) -> Option<String> {
     account_field(claude_json, "emailAddress")
 }
 
-/// Whether `settings.json` points Claude Code at DeepSeek.
-pub fn is_deepseek(settings: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(settings)
-        .is_ok_and(|value| value["env"]["ANTHROPIC_BASE_URL"] == DEEPSEEK_BASE_URL)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +104,14 @@ mod tests {
     fn keys(bytes: &[u8]) -> Vec<String> {
         let value: Value = serde_json::from_slice(bytes).unwrap();
         value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    fn env(bytes: &[u8]) -> Value {
+        serde_json::from_slice::<Value>(bytes).unwrap()["env"].clone()
+    }
+
+    fn provider(id: &str) -> &'static Provider {
+        providers::find(id).unwrap()
     }
 
     #[test]
@@ -148,74 +129,69 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_env_is_added_next_to_existing_settings() {
+    fn provider_env_is_added_next_to_existing_settings() {
         let input = br#"{"model":"opus","env":{"MINE":"1"}}"#;
-        let output = add_deepseek_env(Some(input), "sk-1", None).unwrap();
+        let output = add_provider_env(Some(input), provider("deepseek"), "sk-1", None).unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["model"], "opus");
         assert_eq!(value["env"]["MINE"], "1");
         assert_eq!(value["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-1");
-        // DeepSeek's documented Claude Code settings.
         assert_eq!(value["env"]["ANTHROPIC_MODEL"], "deepseek-flash[1m]");
-        assert_eq!(
-            value["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"],
-            "deepseek-flash[1m]"
-        );
-        assert_eq!(
-            value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
-            "deepseek-flash[1m]"
-        );
-        assert_eq!(
-            value["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
-            "deepseek-flash"
-        );
-        assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-flash");
-        assert_eq!(value["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
-        assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "786432");
-        assert!(is_deepseek(&output));
+        assert_eq!(provider_of(&output), Some(provider("deepseek")));
     }
 
     #[test]
-    fn a_chosen_model_fills_every_model_slot() {
-        let output = add_deepseek_env(None, "sk-1", Some("deepseek-v4-pro")).unwrap();
-        let value: Value = serde_json::from_slice(&output).unwrap();
-        for key in [
-            "ANTHROPIC_MODEL",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            "CLAUDE_CODE_SUBAGENT_MODEL",
-        ] {
-            assert_eq!(value["env"][key], "deepseek-v4-pro", "{key}");
-        }
-    }
-
-    #[test]
-    fn deepseek_env_creates_settings_when_missing() {
-        let output = add_deepseek_env(None, "sk-1", None).unwrap();
+    fn provider_env_creates_settings_when_missing() {
+        let output = add_provider_env(None, provider("glm"), "k", None).unwrap();
         assert_eq!(keys(&output), ["env"]);
-        assert!(is_deepseek(&output));
+        assert_eq!(provider_of(&output), Some(provider("glm")));
     }
 
     #[test]
-    fn deepseek_env_rejects_a_non_object_env() {
-        assert!(add_deepseek_env(Some(br#"{"env":3}"#), "k", None).is_err());
+    fn provider_env_rejects_a_non_object_env() {
+        assert!(add_provider_env(Some(br#"{"env":3}"#), provider("glm"), "k", None).is_err());
     }
 
     #[test]
-    fn removing_deepseek_env_keeps_other_env_keys() {
-        let with = add_deepseek_env(Some(br#"{"env":{"MINE":"1"}}"#), "k", None).unwrap();
-        let without = remove_deepseek_env(&with).unwrap();
-        let value: Value = serde_json::from_slice(&without).unwrap();
-        assert_eq!(value["env"], json!({"MINE": "1"}));
-        assert!(!is_deepseek(&without));
+    fn a_new_provider_replaces_every_key_of_the_previous_one() {
+        let deepseek = add_provider_env(None, provider("deepseek"), "k1", None).unwrap();
+        let glm = add_provider_env(Some(&deepseek), provider("glm"), "k2", None).unwrap();
+        let env = env(&glm);
+        assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "k2");
+        assert!(env.get("ANTHROPIC_MODEL").is_none(), "{env}");
+        assert!(env.get("CLAUDE_CODE_EFFORT_LEVEL").is_none(), "{env}");
+
+        let anthropic = add_provider_env(Some(&glm), provider("anthropic"), "k3", None).unwrap();
+        assert_eq!(env_keys(&anthropic), ["ANTHROPIC_API_KEY"]);
+        assert_eq!(provider_of(&anthropic), Some(provider("anthropic")));
+    }
+
+    fn env_keys(bytes: &[u8]) -> Vec<String> {
+        env(bytes).as_object().unwrap().keys().cloned().collect()
     }
 
     #[test]
-    fn removing_deepseek_env_drops_an_empty_env() {
-        let with = add_deepseek_env(Some(br#"{"model":"opus"}"#), "k", None).unwrap();
-        let without = remove_deepseek_env(&with).unwrap();
+    fn removing_provider_env_keeps_other_env_keys() {
+        let input = br#"{"env":{"MINE":"1"}}"#;
+        let with = add_provider_env(Some(input), provider("kimi"), "k", Some("m")).unwrap();
+        let without = remove_provider_env(&with).unwrap();
+        assert_eq!(env(&without), json!({"MINE": "1"}));
+        assert_eq!(provider_of(&without), None);
+    }
+
+    #[test]
+    fn removing_provider_env_drops_an_empty_env() {
+        let input = br#"{"model":"opus"}"#;
+        let with = add_provider_env(Some(input), provider("minimax"), "k", None).unwrap();
+        let without = remove_provider_env(&with).unwrap();
         assert_eq!(keys(&without), ["model"]);
+    }
+
+    #[test]
+    fn unknown_base_urls_are_no_known_provider() {
+        let input = br#"{"env":{"ANTHROPIC_BASE_URL":"https://proxy.example"}}"#;
+        assert_eq!(provider_of(input), None);
+        assert_eq!(provider_of(b"nope"), None);
     }
 
     #[test]

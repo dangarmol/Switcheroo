@@ -3,10 +3,12 @@
 use std::io::{BufRead, IsTerminal};
 use std::process::Command as Process;
 
-use crate::cli::Command;
+use crate::cli::{Byok, Command};
 use crate::edits;
 use crate::fsutil::{read_optional, remove_optional, write_private};
+use crate::menu;
 use crate::paths::Paths;
+use crate::providers::{PROVIDERS, Provider};
 use crate::store::{Store, validate_name};
 
 const RELOAD: &str = "Reload the VSCodium/Coder window (\"Developer: Reload Window\") \
@@ -18,10 +20,10 @@ pub fn run(command: Command, paths: &Paths) -> Result<(), String> {
         Command::Setup { name } => setup(&store, paths, &name),
         Command::New {
             name,
-            deepseek,
+            byok,
             model,
             force,
-        } => new(&store, paths, &name, deepseek.then_some(model), force),
+        } => new(&store, paths, &name, byok, model.as_deref(), force),
         Command::Load { name, force } => load(&store, paths, &name, force),
         Command::List => list(&store, paths),
         Command::Current => {
@@ -47,12 +49,12 @@ fn setup(store: &Store, paths: &Paths, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `deepseek` is `Some(model)` for a DeepSeek session.
 fn new(
     store: &Store,
     paths: &Paths,
     name: &str,
-    deepseek: Option<Option<String>>,
+    byok: Option<Byok>,
+    model: Option<&str>,
     force: bool,
 ) -> Result<(), String> {
     validate_name(name)?;
@@ -62,22 +64,29 @@ fn new(
     }
     check_account(store, paths, &active, force)?;
 
-    // Work out every change before touching anything.
+    // Work out every change, including asking for the key, before touching
+    // anything.
+    let provider = match byok {
+        None => None,
+        Some(Byok::Provider(provider)) => Some(provider),
+        Some(Byok::Menu) => Some(choose_provider()?),
+    };
     let claude_json = read_optional(paths.claude_json())?
         .map(|bytes| edits::log_out(&bytes))
         .transpose()?;
     let settings = read_optional(paths.settings())?;
-    let settings = match &deepseek {
-        Some(model) => {
-            let key = read_api_key()?;
-            Some(edits::add_deepseek_env(
+    let settings = match provider {
+        Some(provider) => {
+            let key = read_api_key(provider.name)?;
+            Some(edits::add_provider_env(
                 settings.as_deref(),
+                provider,
                 &key,
-                model.as_deref(),
+                model,
             )?)
         }
         None => settings
-            .map(|bytes| edits::remove_deepseek_env(&bytes))
+            .map(|bytes| edits::remove_provider_env(&bytes))
             .transpose()?,
     };
 
@@ -92,8 +101,11 @@ fn new(
     }
     store.set_active(name)?;
 
-    if deepseek.is_some() {
-        println!("Saved '{active}' and started DeepSeek session '{name}'.");
+    if let Some(provider) = provider {
+        println!(
+            "Saved '{active}' and started session '{name}' with {}.",
+            provider.name
+        );
     } else {
         println!(
             "Saved '{active}' and started session '{name}'. \
@@ -161,13 +173,12 @@ fn list(store: &Store, paths: &Paths) -> Result<(), String> {
                 store.file(&name, "settings.json")?,
             )
         };
-        let label = if settings.as_deref().is_some_and(edits::is_deepseek) {
-            "DeepSeek".to_string()
-        } else {
-            claude_json
+        let label = match settings.as_deref().and_then(edits::provider_of) {
+            Some(provider) => provider.name.to_string(),
+            None => claude_json
                 .as_deref()
                 .and_then(edits::account_email)
-                .unwrap_or_else(|| "not logged in".into())
+                .unwrap_or_else(|| "not logged in".into()),
         };
         let marker = if name == active { '*' } else { ' ' };
         println!("{marker} {name:<width$}  {label}");
@@ -191,11 +202,30 @@ fn remove(store: &Store, name: &str) -> Result<(), String> {
 }
 
 /// Reads the API key from stdin, hiding it when stdin is a terminal.
-fn read_api_key() -> Result<String, String> {
+/// Asks which provider to use, with the arrow-key menu.
+fn choose_provider() -> Result<&'static Provider, String> {
+    if !std::io::stdin().is_terminal() {
+        let ids: Vec<&str> = PROVIDERS.iter().map(|provider| provider.id).collect();
+        return Err(format!(
+            "--byok shows a menu, which needs a terminal; \
+             use --byok=<provider> with one of: {}",
+            ids.join(", ")
+        ));
+    }
+    let names: Vec<&str> = PROVIDERS.iter().map(|provider| provider.name).collect();
+    let title = "Which provider? (↑/↓, Enter; q to cancel)";
+    match menu::choose_on_terminal(title, &names)? {
+        Some(index) => Ok(&PROVIDERS[index]),
+        None => Err("cancelled".into()),
+    }
+}
+
+/// Reads the API key from stdin, hiding it when stdin is a terminal.
+fn read_api_key(provider: &str) -> Result<String, String> {
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
     if terminal {
-        eprint!("DeepSeek API key: ");
+        eprint!("{provider} API key: ");
         let _ = Process::new("stty").arg("-echo").status();
     }
     let mut line = String::new();
