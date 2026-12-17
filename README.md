@@ -30,6 +30,17 @@ Each session is a full copy of Claude Code's files (`~/.claude.json`,
 its own login, settings and project history. `new` and `load` always save the
 live session first.
 
+## Shell completion
+
+Tab completes commands, options, provider ids and your session names. Add the
+line for your shell to its startup file:
+
+```sh
+source <(COMPLETE=zsh switcheroo)     # ~/.zshrc
+source <(COMPLETE=bash switcheroo)    # ~/.bashrc
+COMPLETE=fish switcheroo | source     # ~/.config/fish/config.fish
+```
+
 ## Bring your own key
 
 `switcheroo new <name> --byok` shows a menu of providers. To skip the menu,

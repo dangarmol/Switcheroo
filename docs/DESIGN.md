@@ -8,7 +8,8 @@ another provider. Only one session is live at a time.
 ## Scope
 
 - Linux and macOS (no Windows support).
-- Dependencies: `serde_json` (with `preserve_order`). Dev-only: `tempfile`.
+- Dependencies: `serde_json` (with `preserve_order`), `clap` (derive) and
+  `clap_complete` for arguments and shell completion. Dev-only: `tempfile`.
 
 ## The idea: whole-state swaps
 
@@ -88,6 +89,17 @@ and restart running `claude` sessions.
 `new` and `load` are the only places where Switcheroo edits inside a file
 rather than copying it, and only to prepare an empty session.
 
+### Shell completion
+
+`src/cli.rs` declares the commands with clap's derive API, and
+`clap_complete`'s dynamic completion answers the shell from the binary itself:
+the startup line `source <(COMPLETE=zsh switcheroo)` registers a script that
+calls `switcheroo` with `COMPLETE` set on every Tab. That way `load` and
+`remove` complete the saved session names, read from the store (nothing when
+it cannot be read), and `--byok=` completes the provider ids. Dynamic
+completion sits behind clap_complete's `unstable-dynamic` feature, so its API
+may change between clap versions; `Cargo.lock` pins it.
+
 ### Providers (`--byok`)
 
 `src/providers.rs` holds one row per provider, with data only: an id, a menu
@@ -156,7 +168,9 @@ Written test-first.
   live files are mirrored as missing; API key session round trip and the key
   never appearing in stdout/stderr; `--byok` without a terminal; safety check refuses and `--force`
   overrides; `remove` refuses the live session; mode of every written file
-  and directory.
+  and directory; completion scripts for bash, zsh and fish, and completion of
+  commands, options, provider ids and session names (asked the way the fish
+  script asks).
 - Every path comes from those environment variables, so no test can touch the
   real `~/.claude`.
 - CI runs fmt, clippy (`-D warnings`), tests as a non-root user, coverage,
