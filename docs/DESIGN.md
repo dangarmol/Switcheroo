@@ -95,6 +95,13 @@ name, the base URL, which `env` key carries the API key, and other settings.
 The values come from each provider's own Claude Code guide. Adding a provider
 means adding a row.
 
+Claude Code's model picker shows whatever the model slots name, so each row
+fills them by tier: the strongest model the plan includes under Opus and
+Fable, the cheapest under Haiku. Several guides put one model in every slot,
+which leaves no choice in the picker, and an unset Fable slot shows
+Anthropic's Fable, which the provider can't serve. Where a row departs from
+its guide, a comment says why.
+
 - Anthropic itself takes the key in `ANTHROPIC_API_KEY` and needs no base URL.
   Every other provider takes it in `ANTHROPIC_AUTH_TOKEN` with an
   `ANTHROPIC_BASE_URL`.
