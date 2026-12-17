@@ -1,15 +1,11 @@
 # TODO
 
-Ideas for after v1 (Linux, one active profile at a time).
+Ideas for after v1 (one active session at a time).
 
-## macOS support
+## macOS with `CLAUDE_CONFIG_DIR`
 
-On macOS Claude Code keeps its OAuth tokens in the login Keychain (service
-`Claude Code-credentials`), not in `~/.claude/.credentials.json`. Supporting
-it means reading and writing that Keychain item, most simply by calling the
-`security` tool (`find-generic-password` / `add-generic-password -U`) so no
-new dependency is needed. The rest of the design (`~/.claude.json`,
-`settings.json`, profiles, backups) works unchanged.
+With a custom config dir Claude Code names its Keychain item differently.
+Find out the naming and support it.
 
 ## More providers
 
