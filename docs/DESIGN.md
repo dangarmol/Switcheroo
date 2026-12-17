@@ -78,8 +78,9 @@ Every write is atomic: write a temp file with mode 0600 in the same directory,
 | `setup <name>` | First command, run once. Saves the live state as session `<name>` and marks it live. |
 | `new <name>` | Saves the live state into the live session, then logs out locally so Claude Code shows its login screen: removes `.credentials.json`, the `oauthAccount` key of `.claude.json` and every provider `env` key of `settings.json`. Log in through the extension or `claude /login`; the new login belongs to `<name>` and is saved by the next `new` or `load`. Nothing is logged out on Anthropic's side. |
 | `new <name> --byok[=<provider>] [--model M]` | Like `new`, but for an API key (bring your own key). Without a provider, an arrow-key menu asks for one. Then reads the key from stdin (hidden on a terminal; never argv, so it stays out of shell history) and writes the provider's `env` keys. |
+| `new <name> --selfhosted <URL> [--model M]` | Like `new`, but for a self-hosted server. Reads an optional key from stdin like `--byok`, asks the server for its models and writes its `env` keys. |
 | `load <name>` | Saves the live state into the live session, then copies `<name>` in. |
-| `list` | Sessions with their account email or provider, live one marked. |
+| `list` | Sessions with their account email, provider or self-hosted model, live one marked. |
 | `current` | The live session. |
 | `remove <name>` | Deletes a session that isn't live. |
 
@@ -132,6 +133,36 @@ itself with ANSI escape codes: no dependency. Its logic runs on any byte
 stream, so unit tests feed it key presses. Without a terminal, `--byok` alone
 fails and lists the provider ids to use with `--byok=<provider>`.
 
+### Self-hosted servers (`--selfhosted`)
+
+`src/selfhosted.rs` covers servers on the user's own network, chiefly
+llama.cpp's `llama-server`, whose Anthropic Messages API (`/v1/messages`)
+Claude Code uses directly. Unlike a provider, the URL and the models are the
+user's, so Switcheroo asks the server:
+
+- `GET <URL>/v1/models` (the OpenAI-style list most servers have) gives the
+  models. One model is used as is; several are offered in the arrow-key menu,
+  or `--model` names one. Without a terminal and with several models, `new`
+  fails and lists them.
+- llama.cpp's `GET <URL>/props` gives the context size (`n_ctx`), written as
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` so Claude Code compacts before the server's
+  context overflows. In router mode (`--models-dir`), each model in the list
+  has a status, and asking `/props` about a model that is not loaded would
+  load it. Switcheroo asks only about a loaded model, with `autoload=false`,
+  and otherwise leaves the setting out with a warning.
+
+The session gets `ANTHROPIC_BASE_URL` (the server root: a trailing `/` or
+`/v1` is dropped, since Claude Code adds `/v1/messages`),
+`ANTHROPIC_AUTH_TOKEN`, and the model in every model setting. A token is always
+written, `no-key` when the server takes none: without one, Claude Code would
+keep using the claude.ai login. The keys are all provider keys, so leaving the
+session clears them like any provider's. `list` shows any base URL that no
+provider uses as `Self-hosted: <model> at <URL>`.
+
+Requests go through the system `curl`, as the Keychain goes through
+`security`: no HTTP dependency. The token reaches `curl` on stdin
+(`--config -`), never on its command line.
+
 ## Safety check
 
 Before saving the live state into the live session, `new` and `load` compare
@@ -158,7 +189,9 @@ Written test-first.
   0600 and leaves no temp file; logging out removes `oauthAccount` and the
   provider `env` keys and keeps every other key in order; adding provider keys
   creates `env` when missing and replaces a previous provider's keys; the
-  provider table is consistent; the menu's key handling and drawing.
+  provider table is consistent; the menu's key handling and drawing; a
+  self-hosted server's URL, model list and `/props` replies, which `/props`
+  is safe to ask, and the settings it gets.
 - **Integration tests** (`tests/`): run the real binary
   (`CARGO_BIN_EXE_switcheroo`) with `HOME`, `XDG_CONFIG_HOME` and
   `CLAUDE_CONFIG_DIR` pointed at a temp dir holding fake Claude files. Cases:
@@ -170,7 +203,11 @@ Written test-first.
   overrides; `remove` refuses the live session; mode of every written file
   and directory; completion scripts for bash, zsh and fish, and completion of
   commands, options, provider ids and session names (asked the way the fish
-  script asks).
+  script asks); `--selfhosted` against a fake llama-server (a `TcpListener`
+  thread in the test, reached through the real `curl`): one model, a router
+  with loaded and unloaded models, the key sent but never printed, several
+  models without a terminal, an unknown `--model`, a server that is down or
+  answers with an error, each failure leaving everything as it was.
 - Every path comes from those environment variables, so no test can touch the
   real `~/.claude`.
 - CI runs fmt, clippy (`-D warnings`), tests as a non-root user, coverage,

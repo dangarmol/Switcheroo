@@ -65,6 +65,30 @@ Each provider gets the settings from its own Claude Code guide, including
 which models to use. Model names change often: `--model <name>` uses that
 model instead of the provider's defaults.
 
+## Self-hosted models
+
+`switcheroo new <name> --selfhosted <URL>` starts a session on your own
+server: llama.cpp's `llama-server`, or any server that speaks the Anthropic
+Messages API and lists its models at `/v1/models`. Give the server's root URL.
+Switcheroo then:
+
+1. asks for the API key: press Enter if the server runs without `--api-key`;
+2. lists the server's models in a menu (`--model <id>` picks one instead, for
+   scripts), and uses the one you pick for every Claude Code model slot;
+3. reads the model's context size from llama.cpp, so Claude Code compacts the
+   conversation before it overflows. In router mode it does this only for a
+   model that is already loaded: it never makes the server load one.
+
+```sh
+switcheroo new local --selfhosted http://llm.lan:8080
+echo "$LLAMA_KEY" | switcheroo new local --selfhosted http://llm.lan:8080 --model qwen3-coder
+```
+
+Switcheroo talks to the server with `curl`. On the server, use a recent
+llama.cpp build (the Messages API arrived in early 2026), a model that can
+call tools, and a large context (`--ctx-size 65536` or more): Claude Code's
+system prompt and tools alone fill much of a 32k context.
+
 ## Install
 
 The repository is private, so install over SSH, with the same key you use
