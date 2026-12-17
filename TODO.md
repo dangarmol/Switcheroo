@@ -11,13 +11,18 @@ it means reading and writing that Keychain item, most simply by calling the
 new dependency is needed. The rest of the design (`~/.claude.json`,
 `settings.json`, profiles, backups) works unchanged.
 
-## Other providers
+## More providers
 
-Any provider with an Anthropic-compatible endpoint works like DeepSeek: a few
-`env` keys in `settings.json`. Candidates: Moonshot (Kimi), Zhipu/Z.ai (GLM),
-Alibaba (Qwen), MiniMax, a plain Anthropic API key, Amazon Bedrock, Google
-Vertex AI, a LiteLLM proxy. A generic `new <name> --env KEY=VALUE` would cover
-them all without per-provider code.
+`--byok` covers the providers with a fixed URL. Still open:
+
+- Plans whose URL holds an account value, like Alibaba pay-as-you-go
+  (`https://{WorkspaceId}...`), and China-region endpoints: the menu could ask
+  for the value.
+- Kimi Code (the subscription, not the API platform): `https://api.kimi.ai/coding/`
+  with `ANTHROPIC_API_KEY`. Its model setup needs checking first.
+- A custom provider (a LiteLLM proxy, a local model): ask for base URL and key.
+- Amazon Bedrock and Google Vertex AI log in with cloud credentials rather than
+  a key, so they need their own flow.
 
 ## Several accounts at once (`switcheroo pin <name>`)
 

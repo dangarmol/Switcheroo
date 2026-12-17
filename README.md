@@ -1,7 +1,8 @@
 # Switcheroo
 
-Switch Claude Code between saved logins (personal, work, DeepSeek) on Linux,
-including the VSCodium and Coder extensions.
+Switch Claude Code between saved sessions on Linux, including the VSCodium
+and Coder extensions: your personal and work logins, and API keys from other
+providers (bring your own key).
 
 > Status: in development. See [docs/DESIGN.md](docs/DESIGN.md) and [TODO.md](TODO.md).
 
@@ -14,8 +15,9 @@ switcheroo setup personal
 # Start a second session, then log in from the extension or with `claude /login`
 switcheroo new work
 
-# A DeepSeek session (the key is read from stdin, never from the command line)
-switcheroo new deepseek --deepseek
+# A session with your own API key: pick the provider from a menu (↑/↓, Enter),
+# then paste the key (it is hidden, and never on the command line)
+switcheroo new deepseek --byok
 
 # Switch any time, then reload the VSCodium/Coder window
 switcheroo load personal
@@ -26,6 +28,30 @@ Each session is a full copy of Claude Code's files (`~/.claude.json`,
 `~/.claude/.credentials.json`, `~/.claude/settings.json`), so each one keeps
 its own login, settings and project history. `new` and `load` always save the
 live session first.
+
+## Bring your own key
+
+`switcheroo new <name> --byok` shows a menu of providers. To skip the menu,
+for example in a script, name the provider: `--byok=<provider>`. The key is
+then read from stdin:
+
+```sh
+echo "$DEEPSEEK_KEY" | switcheroo new deepseek --byok=deepseek
+```
+
+| Provider | `--byok=` | Key from |
+|---|---|---|
+| Anthropic API key | `anthropic` | [Claude Console](https://console.anthropic.com) |
+| DeepSeek | `deepseek` | [DeepSeek Platform](https://platform.deepseek.com) |
+| Kimi (Moonshot API) | `kimi` | [Kimi Platform](https://platform.kimi.ai) |
+| GLM (Z.ai Coding Plan) | `glm` | [Z.ai](https://z.ai), a Coding Plan key |
+| Qwen (Alibaba Coding Plan) | `qwen` | [Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/claude-code), a Coding Plan key |
+| Qwen (Alibaba Token Plan) | `qwen-token` | Alibaba Model Studio, a Token Plan key |
+| MiniMax (M Plan) | `minimax` | [MiniMax](https://platform.minimax.io), an M Plan key |
+
+Each provider gets the settings from its own Claude Code guide, including
+which models to use. Model names change often: `--model <name>` uses that
+model instead of the provider's defaults.
 
 ## Install
 
