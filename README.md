@@ -46,7 +46,7 @@ echo "$DEEPSEEK_KEY" | switcheroo new deepseek --byok=deepseek
 | Kimi (Moonshot API) | `kimi` | [Kimi Platform](https://platform.kimi.ai) |
 | GLM (Z.ai Coding Plan) | `glm` | [Z.ai](https://z.ai), a Coding Plan key |
 | Qwen (Alibaba Coding Plan) | `qwen` | [Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/claude-code), a Coding Plan key |
-| Qwen (Alibaba Token Plan) | `qwen-token` | Alibaba Model Studio, a Token Plan key |
+| Qwen (Alibaba Token Plan) | `qwen-token` | [Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/claude-code), a Token Plan key |
 | MiniMax (M Plan) | `minimax` | [MiniMax](https://platform.minimax.io), an M Plan key |
 
 Each provider gets the settings from its own Claude Code guide, including
