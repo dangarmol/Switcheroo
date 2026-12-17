@@ -60,6 +60,15 @@ clippy:
   script:
     - cargo clippy --locked --all-targets -- -D warnings
 
+clippy-macos:
+  extends: .rust
+  stage: lint
+  script:
+    # Type-checks and lints the macOS build; linking it needs a Mac.
+    - rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    - cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+    - cargo clippy --locked --all-targets --target x86_64-apple-darwin -- -D warnings
+
 test:
   extends: .rust
   stage: test
