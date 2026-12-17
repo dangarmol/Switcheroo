@@ -1,6 +1,9 @@
 //! Providers for `new --byok`: where a pasted API key goes and which
 //! settings come with it. Values follow each provider's own Claude Code guide
-//! (checked December 2026); model names change often, so `--model` overrides.
+//! (checked December 2026), except where a comment says otherwise: the model
+//! picker gets the provider's strongest model under Opus and Fable and its
+//! cheapest under Haiku, even where the guide uses one model everywhere.
+//! Model names change often, so `--model` overrides.
 
 pub struct Provider {
     /// Name for `--byok=<id>`.
@@ -35,9 +38,9 @@ pub static PROVIDERS: &[Provider] = &[
         settings: &[],
     },
     Provider {
-        // api-docs.deepseek.com: Integrate with Claude Code, except the Opus
-        // slot: the guide maps it to flash too, which leaves the model picker
-        // without DeepSeek's Pro model.
+        // api-docs.deepseek.com: Integrate with Claude Code, except Opus and
+        // Fable: the guide maps them to flash too, which leaves the model
+        // picker without DeepSeek's Pro model.
         id: "deepseek",
         name: "DeepSeek",
         base_url: Some("https://api.deepseek.com/anthropic"),
@@ -45,6 +48,7 @@ pub static PROVIDERS: &[Provider] = &[
         settings: &[
             ("ANTHROPIC_MODEL", "deepseek-flash[1m]"),
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", "deepseek-v4-pro[1m]"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "deepseek-v4-pro[1m]"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "deepseek-flash[1m]"),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "deepseek-flash"),
@@ -53,27 +57,37 @@ pub static PROVIDERS: &[Provider] = &[
         ],
     },
     Provider {
-        // platform.kimi.ai: Use Kimi in Claude Code
+        // platform.kimi.ai: Use Kimi in Claude Code, except Opus and Fable:
+        // kimi-k3.1-pro is the flagship since October 2026 and the guide does
+        // not offer it yet.
         id: "kimi",
         name: "Kimi (Moonshot API)",
         base_url: Some("https://api.moonshot.ai/anthropic"),
         key_var: "ANTHROPIC_AUTH_TOKEN",
         settings: &[
             ("ANTHROPIC_MODEL", "kimi-k3[1m]"),
-            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "kimi-k3[1m]"),
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "kimi-k3.1-pro[1m]"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "kimi-k3[1m]"),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "kimi-k3[1m]"),
-            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "kimi-k3[1m]"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "kimi-k3.1-pro[1m]"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "kimi-k3[1m]"),
         ],
     },
     Provider {
-        // docs.z.ai: Claude Code. Models are mapped by Z.ai itself.
+        // docs.z.ai: Claude Code. The guide leaves model mapping to Z.ai,
+        // which shows Anthropic's names in the picker; the plan offers
+        // GLM-5.4, GLM-5.3 and GLM-5.3-Flash (docs.z.ai/devpack/faq).
         id: "glm",
         name: "GLM (Z.ai Coding Plan)",
         base_url: Some("https://api.z.ai/api/anthropic"),
         key_var: "ANTHROPIC_AUTH_TOKEN",
-        settings: &[("API_TIMEOUT_MS", "3000000")],
+        settings: &[
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "glm-5.4"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "glm-5.3"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "glm-5.3-flash"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "glm-5.4"),
+            ("API_TIMEOUT_MS", "3000000"),
+        ],
     },
     Provider {
         // alibabacloud.com: Model Studio, Claude Code (Coding Plan)
@@ -86,6 +100,7 @@ pub static PROVIDERS: &[Provider] = &[
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", "qwen3.7-plus"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "qwen3.7-plus"),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "qwen3.7-plus"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "qwen3.7-plus"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "qwen3.7-plus"),
         ],
     },
@@ -100,12 +115,15 @@ pub static PROVIDERS: &[Provider] = &[
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", "qwen4-max"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "qwen3.8-flash"),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "qwen3.6-flash"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "qwen4-max"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "auto"),
             ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "983616"),
         ],
     },
     Provider {
-        // platform.minimax.io: M Plan, Claude Code
+        // platform.minimax.io: M Plan, Claude Code, except Haiku: every M Plan
+        // tier also includes MiniMax-M3.1-Flash (docs/m-plan/intro), which the
+        // guide does not offer.
         id: "minimax",
         name: "MiniMax (M Plan)",
         base_url: Some("https://api.minimax.io/anthropic"),
@@ -114,7 +132,8 @@ pub static PROVIDERS: &[Provider] = &[
             ("ANTHROPIC_MODEL", "MiniMax-M4[1m]"),
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", "MiniMax-M4[1m]"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "MiniMax-M4[1m]"),
-            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "MiniMax-M4[1m]"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "MiniMax-M3.1-Flash"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "MiniMax-M4[1m]"),
             ("CLAUDE_CODE_EFFORT_LEVEL", "max"),
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "524288"),
         ],
@@ -234,28 +253,66 @@ mod tests {
         assert!(env.contains(&("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash".into())));
     }
 
+    fn setting(id: &str, name: &str) -> Option<&'static str> {
+        find(id)
+            .unwrap()
+            .settings
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| *value)
+    }
+
+    /// What Claude Code's model picker offers: the provider's strongest model
+    /// under Opus, its cheapest under Haiku.
     #[test]
-    fn deepseek_offers_pro_in_the_opus_slot_and_flash_elsewhere() {
-        let env = find("deepseek").unwrap().env("k", None);
-        let model = |name: &str| {
-            env.iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.as_str())
-        };
-        assert_eq!(
-            model("ANTHROPIC_DEFAULT_OPUS_MODEL"),
-            Some("deepseek-v4-pro[1m]")
-        );
-        assert_eq!(model("ANTHROPIC_MODEL"), Some("deepseek-flash[1m]"));
-        assert_eq!(
-            model("ANTHROPIC_DEFAULT_SONNET_MODEL"),
-            Some("deepseek-flash[1m]")
-        );
-        assert_eq!(
-            model("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
-            Some("deepseek-flash")
-        );
-        assert_eq!(model("CLAUDE_CODE_SUBAGENT_MODEL"), Some("deepseek-flash"));
+    fn the_model_picker_offers_each_providers_tiers() {
+        // (provider, Opus, Sonnet, Haiku)
+        let expected = [
+            (
+                "deepseek",
+                "deepseek-v4-pro[1m]",
+                "deepseek-flash[1m]",
+                "deepseek-flash",
+            ),
+            ("kimi", "kimi-k3.1-pro[1m]", "kimi-k3[1m]", "kimi-k3[1m]"),
+            ("glm", "glm-5.4", "glm-5.3", "glm-5.3-flash"),
+            ("qwen", "qwen3.7-plus", "qwen3.7-plus", "qwen3.7-plus"),
+            ("qwen-token", "qwen4-max", "qwen3.8-flash", "qwen3.6-flash"),
+            (
+                "minimax",
+                "MiniMax-M4[1m]",
+                "MiniMax-M4[1m]",
+                "MiniMax-M3.1-Flash",
+            ),
+        ];
+        for (id, opus, sonnet, haiku) in expected {
+            assert_eq!(
+                setting(id, "ANTHROPIC_DEFAULT_OPUS_MODEL"),
+                Some(opus),
+                "{id}"
+            );
+            assert_eq!(
+                setting(id, "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+                Some(sonnet),
+                "{id}"
+            );
+            assert_eq!(
+                setting(id, "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+                Some(haiku),
+                "{id}"
+            );
+        }
+    }
+
+    /// Otherwise the picker lists Anthropic's Fable, which the provider
+    /// cannot serve.
+    #[test]
+    fn fable_is_the_same_model_as_opus() {
+        for provider in PROVIDERS {
+            let opus = setting(provider.id, "ANTHROPIC_DEFAULT_OPUS_MODEL");
+            let fable = setting(provider.id, "ANTHROPIC_DEFAULT_FABLE_MODEL");
+            assert_eq!(fable, opus, "{}", provider.id);
+        }
     }
 
     #[test]
@@ -277,10 +334,12 @@ mod tests {
 
     #[test]
     fn model_is_added_for_providers_without_model_settings() {
-        let env = find("glm").unwrap().env("k", Some("glm-5.4"));
-        assert!(env.contains(&("ANTHROPIC_MODEL", "glm-5.4".into())));
+        let env = find("anthropic")
+            .unwrap()
+            .env("k", Some("claude-fable-5-2"));
+        assert!(env.contains(&("ANTHROPIC_MODEL", "claude-fable-5-2".into())));
         assert!(
-            !find("glm")
+            !find("anthropic")
                 .unwrap()
                 .env("k", None)
                 .iter()
