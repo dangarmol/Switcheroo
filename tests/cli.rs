@@ -1,4 +1,10 @@
 //! End-to-end tests: run the real binary against a fake home directory.
+//!
+//! Linux only: on macOS the binary keeps credentials in the login Keychain,
+//! which a fake home directory does not redirect, so these tests would touch
+//! the real Claude Code login. The Keychain code is covered by unit tests
+//! against a fake `security` tool.
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::io::Write;
