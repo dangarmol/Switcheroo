@@ -11,6 +11,14 @@ it means reading and writing that Keychain item, most simply by calling the
 new dependency is needed. The rest of the design (`~/.claude.json`,
 `settings.json`, profiles, backups) works unchanged.
 
+## Other providers
+
+Any provider with an Anthropic-compatible endpoint works like DeepSeek: a few
+`env` keys in `settings.json`. Candidates: Moonshot (Kimi), Zhipu/Z.ai (GLM),
+Alibaba (Qwen), MiniMax, a plain Anthropic API key, Amazon Bedrock, Google
+Vertex AI, a LiteLLM proxy. A generic `new <name> --env KEY=VALUE` would cover
+them all without per-provider code.
+
 ## Several accounts at once (`switcheroo pin <name>`)
 
 The extension reads a per-workspace `claudeCode.environmentVariables` setting.
