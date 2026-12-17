@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::providers::{self, PROVIDERS, Provider};
+use crate::selfhosted;
 
 fn parse_object(text: &[u8], what: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_slice(text) {
@@ -48,13 +49,11 @@ pub fn remove_provider_env(settings: &[u8]) -> Result<Vec<u8>, String> {
     Ok(to_bytes(map))
 }
 
-/// `settings.json` (created if `None`) set up for `provider` with `key`;
-/// keys of any previous provider are removed first.
+/// `settings.json` (created if `None`) with the `env` entries of a provider
+/// or self-hosted server; keys of any previous provider are removed first.
 pub fn add_provider_env(
     settings: Option<&[u8]>,
-    provider: &Provider,
-    key: &str,
-    model: Option<&str>,
+    entries: &[(&str, String)],
 ) -> Result<Vec<u8>, String> {
     let mut map = match settings {
         Some(text) => parse_object(text, "settings.json")?,
@@ -65,8 +64,8 @@ pub fn add_provider_env(
         return Err("settings.json: env is not a JSON object".into());
     };
     clear_provider_keys(env);
-    for (name, value) in provider.env(key, model) {
-        env.insert(name.into(), value.into());
+    for (name, value) in entries {
+        env.insert((*name).into(), value.as_str().into());
     }
     Ok(to_bytes(map))
 }
@@ -80,6 +79,22 @@ pub fn provider_of(settings: &[u8]) -> Option<&'static Provider> {
         None if env["ANTHROPIC_API_KEY"].is_string() => providers::find("anthropic"),
         None => None,
     }
+}
+
+/// How `list` describes a session on a self-hosted server: one whose base URL
+/// belongs to no known provider.
+pub fn selfhosted_of(settings: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(settings).ok()?;
+    let env = &value["env"];
+    let url = env["ANTHROPIC_BASE_URL"].as_str()?;
+    if PROVIDERS
+        .iter()
+        .any(|provider| provider.base_url == Some(url))
+    {
+        return None;
+    }
+    let model = env["ANTHROPIC_MODEL"].as_str().unwrap_or("default model");
+    Some(selfhosted::label(model, url))
 }
 
 fn account_field(claude_json: &[u8], field: &str) -> Option<String> {
@@ -114,6 +129,15 @@ mod tests {
         providers::find(id).unwrap()
     }
 
+    fn add(
+        settings: Option<&[u8]>,
+        id: &str,
+        key: &str,
+        model: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        add_provider_env(settings, &provider(id).env(key, model))
+    }
+
     #[test]
     fn log_out_removes_only_the_account_and_keeps_key_order() {
         let input = br#"{"z":1,"oauthAccount":{"accountUuid":"u"},"userID":"x","a":{"b":2}}"#;
@@ -131,7 +155,7 @@ mod tests {
     #[test]
     fn provider_env_is_added_next_to_existing_settings() {
         let input = br#"{"model":"opus","env":{"MINE":"1"}}"#;
-        let output = add_provider_env(Some(input), provider("deepseek"), "sk-1", None).unwrap();
+        let output = add(Some(input), "deepseek", "sk-1", None).unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["model"], "opus");
         assert_eq!(value["env"]["MINE"], "1");
@@ -142,26 +166,26 @@ mod tests {
 
     #[test]
     fn provider_env_creates_settings_when_missing() {
-        let output = add_provider_env(None, provider("glm"), "k", None).unwrap();
+        let output = add(None, "glm", "k", None).unwrap();
         assert_eq!(keys(&output), ["env"]);
         assert_eq!(provider_of(&output), Some(provider("glm")));
     }
 
     #[test]
     fn provider_env_rejects_a_non_object_env() {
-        assert!(add_provider_env(Some(br#"{"env":3}"#), provider("glm"), "k", None).is_err());
+        assert!(add(Some(br#"{"env":3}"#), "glm", "k", None).is_err());
     }
 
     #[test]
     fn a_new_provider_replaces_every_key_of_the_previous_one() {
-        let deepseek = add_provider_env(None, provider("deepseek"), "k1", None).unwrap();
-        let glm = add_provider_env(Some(&deepseek), provider("glm"), "k2", None).unwrap();
+        let deepseek = add(None, "deepseek", "k1", None).unwrap();
+        let glm = add(Some(&deepseek), "glm", "k2", None).unwrap();
         let env = env(&glm);
         assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "k2");
         assert!(env.get("ANTHROPIC_MODEL").is_none(), "{env}");
         assert!(env.get("CLAUDE_CODE_EFFORT_LEVEL").is_none(), "{env}");
 
-        let anthropic = add_provider_env(Some(&glm), provider("anthropic"), "k3", None).unwrap();
+        let anthropic = add(Some(&glm), "anthropic", "k3", None).unwrap();
         assert_eq!(env_keys(&anthropic), ["ANTHROPIC_API_KEY"]);
         assert_eq!(provider_of(&anthropic), Some(provider("anthropic")));
     }
@@ -173,7 +197,7 @@ mod tests {
     #[test]
     fn removing_provider_env_keeps_other_env_keys() {
         let input = br#"{"env":{"MINE":"1"}}"#;
-        let with = add_provider_env(Some(input), provider("kimi"), "k", Some("m")).unwrap();
+        let with = add(Some(input), "kimi", "k", Some("m")).unwrap();
         let without = remove_provider_env(&with).unwrap();
         assert_eq!(env(&without), json!({"MINE": "1"}));
         assert_eq!(provider_of(&without), None);
@@ -182,7 +206,7 @@ mod tests {
     #[test]
     fn removing_provider_env_drops_an_empty_env() {
         let input = br#"{"model":"opus"}"#;
-        let with = add_provider_env(Some(input), provider("minimax"), "k", None).unwrap();
+        let with = add(Some(input), "minimax", "k", None).unwrap();
         let without = remove_provider_env(&with).unwrap();
         assert_eq!(keys(&without), ["model"]);
     }
@@ -192,6 +216,21 @@ mod tests {
         let input = br#"{"env":{"ANTHROPIC_BASE_URL":"https://proxy.example"}}"#;
         assert_eq!(provider_of(input), None);
         assert_eq!(provider_of(b"nope"), None);
+    }
+
+    #[test]
+    fn describes_a_selfhosted_session() {
+        let input = br#"{"env":{"ANTHROPIC_BASE_URL":"http://h:8080","ANTHROPIC_MODEL":"qwen"}}"#;
+        assert_eq!(
+            selfhosted_of(input).as_deref(),
+            Some("Self-hosted: qwen at http://h:8080")
+        );
+
+        let deepseek = add(None, "deepseek", "k", None).unwrap();
+        assert_eq!(selfhosted_of(&deepseek), None);
+        let anthropic = add(None, "anthropic", "k", None).unwrap();
+        assert_eq!(selfhosted_of(&anthropic), None);
+        assert_eq!(selfhosted_of(br#"{"model":"opus"}"#), None);
     }
 
     #[test]

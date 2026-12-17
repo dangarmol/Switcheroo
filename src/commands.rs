@@ -9,6 +9,7 @@ use crate::fsutil::{read_optional, write_private};
 use crate::menu;
 use crate::paths::Paths;
 use crate::providers::{PROVIDERS, Provider};
+use crate::selfhosted;
 use crate::store::{Store, validate_name};
 
 const RELOAD: &str = "Reload the VSCodium/Coder window (\"Developer: Reload Window\") \
@@ -21,9 +22,17 @@ pub fn run(command: Command, paths: &Paths) -> Result<(), String> {
         Command::New {
             name,
             byok,
+            selfhosted,
             model,
             force,
-        } => new(&store, paths, &name, byok, model.as_deref(), force),
+        } => {
+            let backend = match (byok, selfhosted) {
+                (Some(provider), _) => Some(Backend::Provider(provider)),
+                (None, Some(url)) => Some(Backend::SelfHosted(url)),
+                (None, None) => None,
+            };
+            new(&store, paths, &name, backend, model.as_deref(), force)
+        }
         Command::Load { name, force } => load(&store, paths, &name, force),
         Command::List => list(&store, paths),
         Command::Current => {
@@ -31,6 +40,113 @@ pub fn run(command: Command, paths: &Paths) -> Result<(), String> {
             Ok(())
         }
         Command::Remove { name } => remove(&store, &name),
+    }
+}
+
+/// What a new session talks to instead of a claude.ai login.
+enum Backend {
+    /// `--byok=<provider>`, or `--byok` alone: ask with the menu.
+    Provider(Option<&'static Provider>),
+    /// `--selfhosted <URL>`.
+    SelfHosted(String),
+}
+
+/// The `env` settings a backend needs, and its name for the user.
+struct BackendEnv {
+    env: Vec<(&'static str, String)>,
+    label: String,
+}
+
+/// Works out `backend`'s settings, asking for what they need: the provider,
+/// the key, the model.
+fn backend_env(backend: Backend, model: Option<&str>) -> Result<BackendEnv, String> {
+    match backend {
+        Backend::Provider(provider) => {
+            let provider = match provider {
+                Some(provider) => provider,
+                None => choose_provider()?,
+            };
+            let key = read_secret(&format!("{} API key: ", provider.name))?;
+            if key.is_empty() {
+                return Err("no API key given".into());
+            }
+            Ok(BackendEnv {
+                env: provider.env(&key, model),
+                label: provider.name.to_string(),
+            })
+        }
+        Backend::SelfHosted(url) => self_hosted_env(&url, model),
+    }
+}
+
+fn self_hosted_env(url: &str, model: Option<&str>) -> Result<BackendEnv, String> {
+    let key = read_secret("API key (Enter if the server takes none): ")?;
+    let token = if key.is_empty() {
+        selfhosted::NO_KEY
+    } else {
+        &key
+    };
+    let models_url = format!("{url}/v1/models");
+    let models = selfhosted::parse_models(&selfhosted::get(&models_url, token)?)
+        .map_err(|err| format!("{models_url}: {err}"))?;
+    let model = choose_model(&models, model)?;
+
+    let context = selfhosted::props_url(url, model)
+        .and_then(|props| selfhosted::get(&props, token).ok())
+        .and_then(|reply| selfhosted::parse_context(&reply));
+    if context.is_none() {
+        eprintln!(
+            "Could not read the context size of {} from the server \
+             (it is read only from a loaded llama.cpp model); \
+             Claude Code will assume its own.",
+            model.id
+        );
+    }
+    Ok(BackendEnv {
+        env: selfhosted::env(url, token, &model.id, context),
+        label: selfhosted::label(&model.id, url),
+    })
+}
+
+/// `wanted` from the server's models, the only one, or one chosen with the
+/// arrow-key menu.
+fn choose_model<'a>(
+    models: &'a [selfhosted::Model],
+    wanted: Option<&str>,
+) -> Result<&'a selfhosted::Model, String> {
+    let ids = || {
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        ids.join(", ")
+    };
+    if let Some(wanted) = wanted {
+        return models
+            .iter()
+            .find(|model| model.id == wanted)
+            .ok_or_else(|| format!("the server has no model {wanted:?}; it has: {}", ids()));
+    }
+    match models {
+        [] => Err("the server lists no models".into()),
+        [model] => Ok(model),
+        _ if !std::io::stdin().is_terminal() => Err(format!(
+            "the server has several models, and choosing one needs a terminal; \
+             use --model with one of: {}",
+            ids()
+        )),
+        _ => {
+            let names: Vec<String> = models
+                .iter()
+                .map(|model| match model.status.as_deref() {
+                    Some(status) if status != "loaded" => format!("{} ({status})", model.id),
+                    _ => model.id.clone(),
+                })
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let title = "Which model? (↑/↓, Enter; q to cancel)";
+            match menu::choose_on_terminal(title, &names)? {
+                Some(index) => Ok(&models[index]),
+                None => Err("cancelled".into()),
+            }
+        }
     }
 }
 
@@ -52,7 +168,7 @@ fn new(
     store: &Store,
     paths: &Paths,
     name: &str,
-    byok: Option<Option<&'static Provider>>,
+    backend: Option<Backend>,
     model: Option<&str>,
     force: bool,
 ) -> Result<(), String> {
@@ -63,28 +179,17 @@ fn new(
     }
     check_account(store, paths, &active, force)?;
 
-    // Work out every change, including asking for the key, before touching
-    // anything.
-    // `--byok=<provider>`, or `--byok` alone: ask with the menu.
-    let provider = match byok {
-        None => None,
-        Some(Some(provider)) => Some(provider),
-        Some(None) => Some(choose_provider()?),
-    };
+    // Work out every change, including asking for the key and the model,
+    // before touching anything.
+    let backend = backend
+        .map(|backend| backend_env(backend, model))
+        .transpose()?;
     let claude_json = read_optional(&paths.claude_json)?
         .map(|bytes| edits::log_out(&bytes))
         .transpose()?;
     let settings = read_optional(&paths.settings)?;
-    let settings = match provider {
-        Some(provider) => {
-            let key = read_api_key(provider.name)?;
-            Some(edits::add_provider_env(
-                settings.as_deref(),
-                provider,
-                &key,
-                model,
-            )?)
-        }
+    let settings = match &backend {
+        Some(backend) => Some(edits::add_provider_env(settings.as_deref(), &backend.env)?),
         None => settings
             .map(|bytes| edits::remove_provider_env(&bytes))
             .transpose()?,
@@ -101,10 +206,10 @@ fn new(
     }
     store.set_active(name)?;
 
-    if let Some(provider) = provider {
+    if let Some(backend) = backend {
         println!(
             "Saved '{active}' and started session '{name}' with {}.",
-            provider.name
+            backend.label
         );
     } else {
         println!(
@@ -173,11 +278,12 @@ fn list(store: &Store, paths: &Paths) -> Result<(), String> {
                 store.file(&name, "settings.json")?,
             )
         };
-        let label = match settings.as_deref().and_then(edits::provider_of) {
+        let settings = settings.as_deref();
+        let label = match settings.and_then(edits::provider_of) {
             Some(provider) => provider.name.to_string(),
-            None => claude_json
-                .as_deref()
-                .and_then(edits::account_email)
+            None => settings
+                .and_then(edits::selfhosted_of)
+                .or_else(|| claude_json.as_deref().and_then(edits::account_email))
                 .unwrap_or_else(|| "not logged in".into()),
         };
         let marker = if name == active { '*' } else { ' ' };
@@ -201,7 +307,6 @@ fn remove(store: &Store, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads the API key from stdin, hiding it when stdin is a terminal.
 /// Asks which provider to use, with the arrow-key menu.
 fn choose_provider() -> Result<&'static Provider, String> {
     if !std::io::stdin().is_terminal() {
@@ -220,12 +325,13 @@ fn choose_provider() -> Result<&'static Provider, String> {
     }
 }
 
-/// Reads the API key from stdin, hiding it when stdin is a terminal.
-fn read_api_key(provider: &str) -> Result<String, String> {
+/// Reads a line from stdin, such as an API key, hiding it when stdin is a
+/// terminal. Empty when nothing was typed.
+fn read_secret(prompt: &str) -> Result<String, String> {
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
     if terminal {
-        eprint!("{provider} API key: ");
+        eprint!("{prompt}");
         let _ = Process::new("stty").arg("-echo").status();
     }
     let mut line = String::new();
@@ -235,9 +341,5 @@ fn read_api_key(provider: &str) -> Result<String, String> {
         eprintln!();
     }
     result.map_err(|err| format!("reading the API key: {err}"))?;
-    let key = line.trim();
-    if key.is_empty() {
-        return Err("no API key given".into());
-    }
-    Ok(key.to_string())
+    Ok(line.trim().to_string())
 }

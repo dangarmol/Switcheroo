@@ -7,10 +7,12 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
@@ -730,4 +732,253 @@ fn complete_values(env: &Env, words: &[&str]) -> Vec<String> {
     let mut values = complete(env, words);
     values.retain(|value| !value.starts_with('-'));
     values
+}
+
+// --- self-hosted ---------------------------------------------------------------
+
+/// A stand-in for llama-server: answers each GET by its path (query
+/// included) and records it as "<path> <Authorization header>".
+struct FakeServer {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeServer {
+    fn start(routes: &[(&str, &str)]) -> FakeServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes: Vec<(String, String)> = routes
+            .iter()
+            .map(|(path, body)| (path.to_string(), body.to_string()))
+            .collect();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let mut auth = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Authorization: ") {
+                        auth = value.trim().to_string();
+                    }
+                }
+                log.lock().unwrap().push(format!("{path} {auth}"));
+                let (status, body) = match routes.iter().find(|(route, _)| *route == path) {
+                    Some((_, body)) => ("200 OK", body.as_str()),
+                    None => ("404 Not Found", "{}"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        FakeServer { url, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+const ONE_MODEL: &str = r#"{"object":"list","data":[{"id":"qwen3-coder","object":"model"}]}"#;
+const ROUTER: &str = r#"{"data":[
+    {"id":"org/big:Q4","status":{"value":"loaded"}},
+    {"id":"small","status":{"value":"unloaded"}}]}"#;
+const PROPS: &str = r#"{"default_generation_settings":{"n_ctx":65536}}"#;
+const MODEL_SLOTS: [&str; 6] = [
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+];
+
+/// A set-up environment logged in to "personal".
+fn personal() -> Env {
+    let env = Env::new();
+    env.login("personal", "t1");
+    assert_ok(&env.run(&["setup", "personal"]));
+    env
+}
+
+#[test]
+fn selfhosted_session_uses_the_servers_only_model() {
+    let env = personal();
+    let server = FakeServer::start(&[("/v1/models", ONE_MODEL), ("/props", PROPS)]);
+
+    assert_ok(&env.run_with_stdin(&["new", "local", "--selfhosted", &server.url], "\n"));
+
+    let settings = json(&env.settings());
+    let vars = &settings["env"];
+    assert_eq!(vars["ANTHROPIC_BASE_URL"], server.url.as_str());
+    assert_eq!(vars["ANTHROPIC_AUTH_TOKEN"], "no-key");
+    for slot in MODEL_SLOTS {
+        assert_eq!(vars[slot], "qwen3-coder", "{slot}");
+    }
+    assert_eq!(vars["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "65536");
+    assert_eq!(vars["MY_VAR"], "personal");
+    assert!(!env.credentials().exists());
+    assert_eq!(
+        server.requests(),
+        ["/v1/models Bearer no-key", "/props Bearer no-key"]
+    );
+
+    let list = stdout(&env.run(&["list"]));
+    assert!(
+        list.contains("Self-hosted: qwen3-coder at http://"),
+        "{list}"
+    );
+}
+
+#[test]
+fn selfhosted_key_is_sent_to_the_server_and_never_printed() {
+    let env = personal();
+    let server = FakeServer::start(&[("/v1/models", ONE_MODEL), ("/props", PROPS)]);
+
+    let out = env.run_with_stdin(&["new", "local", "--selfhosted", &server.url], "sk-local\n");
+    assert_ok(&out);
+
+    assert_eq!(
+        json(&env.settings())["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-local"
+    );
+    for request in server.requests() {
+        assert!(request.ends_with(" Bearer sk-local"), "{request}");
+    }
+    assert!(!stdout(&out).contains("sk-local") && !stderr(&out).contains("sk-local"));
+}
+
+#[test]
+fn selfhosted_reads_the_context_of_a_loaded_router_model() {
+    let env = personal();
+    let props = "/props?model=org%2Fbig%3AQ4&autoload=false";
+    let server = FakeServer::start(&[("/v1/models", ROUTER), (props, PROPS)]);
+
+    let args = [
+        "new",
+        "local",
+        "--selfhosted",
+        &server.url,
+        "--model",
+        "org/big:Q4",
+    ];
+    assert_ok(&env.run_with_stdin(&args, "\n"));
+
+    let vars = &json(&env.settings())["env"];
+    assert_eq!(vars["ANTHROPIC_MODEL"], "org/big:Q4");
+    assert_eq!(vars["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "65536");
+    assert_eq!(server.requests()[1], format!("{props} Bearer no-key"));
+}
+
+#[test]
+fn selfhosted_never_asks_for_the_context_of_an_unloaded_model() {
+    let env = personal();
+    let server = FakeServer::start(&[("/v1/models", ROUTER)]);
+
+    let args = [
+        "new",
+        "local",
+        "--selfhosted",
+        &server.url,
+        "--model",
+        "small",
+    ];
+    let out = env.run_with_stdin(&args, "\n");
+    assert_ok(&out);
+
+    let vars = &json(&env.settings())["env"];
+    assert_eq!(vars["ANTHROPIC_MODEL"], "small");
+    assert!(
+        vars.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none(),
+        "{vars}"
+    );
+    assert_eq!(server.requests(), ["/v1/models Bearer no-key"]);
+    assert!(stderr(&out).contains("context size"), "{}", stderr(&out));
+}
+
+#[test]
+fn selfhosted_without_props_leaves_the_context_to_claude_code() {
+    let env = personal();
+    let server = FakeServer::start(&[("/v1/models", ONE_MODEL)]);
+
+    assert_ok(&env.run_with_stdin(&["new", "local", "--selfhosted", &server.url], "\n"));
+
+    let vars = &json(&env.settings())["env"];
+    assert!(
+        vars.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none(),
+        "{vars}"
+    );
+}
+
+#[test]
+fn selfhosted_with_several_models_and_no_terminal_lists_them() {
+    let env = personal();
+    let before = env.snapshot();
+    let server = FakeServer::start(&[("/v1/models", ROUTER)]);
+
+    let out = env.run_with_stdin(&["new", "local", "--selfhosted", &server.url], "\n");
+    assert_fails(&out);
+    let err = stderr(&out);
+    assert!(
+        err.contains("--model") && err.contains("org/big:Q4") && err.contains("small"),
+        "{err}"
+    );
+    assert_eq!(env.snapshot(), before);
+    assert!(!env.store().join("sessions/local").exists());
+}
+
+#[test]
+fn selfhosted_model_must_be_on_the_server() {
+    let env = personal();
+    let before = env.snapshot();
+    let server = FakeServer::start(&[("/v1/models", ONE_MODEL)]);
+
+    let args = [
+        "new",
+        "local",
+        "--selfhosted",
+        &server.url,
+        "--model",
+        "nope",
+    ];
+    let out = env.run_with_stdin(&args, "\n");
+    assert_fails(&out);
+    assert!(stderr(&out).contains("qwen3-coder"), "{}", stderr(&out));
+    assert_eq!(env.snapshot(), before);
+}
+
+#[test]
+fn unreachable_selfhosted_server_changes_nothing() {
+    let env = personal();
+    let before = env.snapshot();
+    // Nothing listens on port 1, and no other test can start to.
+    let url = "http://127.0.0.1:1";
+
+    let out = env.run_with_stdin(&["new", "local", "--selfhosted", url], "\n");
+    assert_fails(&out);
+    assert!(stderr(&out).contains(url), "{}", stderr(&out));
+    assert_eq!(env.snapshot(), before);
+    assert!(!env.store().join("sessions/local").exists());
+}
+
+#[test]
+fn a_server_error_is_reported() {
+    let env = personal();
+    let server = FakeServer::start(&[]);
+
+    let out = env.run_with_stdin(&["new", "local", "--selfhosted", &server.url], "wrong\n");
+    assert_fails(&out);
+    assert!(stderr(&out).contains("404"), "{}", stderr(&out));
 }

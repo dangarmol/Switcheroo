@@ -1,11 +1,12 @@
 //! Command-line parsing with clap, which also drives shell completion.
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 
 use crate::paths::Paths;
 use crate::providers::{self, PROVIDERS, Provider};
+use crate::selfhosted;
 use crate::store::Store;
 
 #[derive(Debug, Parser)]
@@ -28,6 +29,7 @@ pub enum Command {
         name: String,
     },
     /// Save the live session and start an empty one
+    #[command(group = ArgGroup::new("backend").args(["byok", "selfhosted"]))]
     New {
         /// Name for the new session
         name: String,
@@ -40,8 +42,13 @@ pub enum Command {
             value_parser = provider_parser(),
         )]
         byok: Option<Option<&'static Provider>>,
-        /// With --byok: use this model instead of the provider's defaults
-        #[arg(long, value_name = "M", requires = "byok")]
+        /// Use a self-hosted server (llama.cpp's llama-server or any
+        /// Anthropic-compatible one); a menu lists its models
+        #[arg(long, value_name = "URL", value_parser = selfhosted::base_url)]
+        selfhosted: Option<String>,
+        /// With --byok: use this model instead of the provider's defaults.
+        /// With --selfhosted: use this model of the server's
+        #[arg(long, value_name = "M", requires = "backend")]
         model: Option<String>,
         /// Save the live session even if another account is logged in
         #[arg(long)]
@@ -112,6 +119,7 @@ mod tests {
             Command::New {
                 name: "a".into(),
                 byok: None,
+                selfhosted: None,
                 model: None,
                 force: false
             }
@@ -138,6 +146,7 @@ mod tests {
             Command::New {
                 name: "ds".into(),
                 byok: Some(None),
+                selfhosted: None,
                 model: None,
                 force: false
             }
@@ -151,8 +160,23 @@ mod tests {
             Command::New {
                 name: "ds".into(),
                 byok: Some(Some(providers::find("deepseek").unwrap())),
+                selfhosted: None,
                 model: Some("m".into()),
                 force: true
+            }
+        );
+    }
+
+    #[test]
+    fn selfhosted_takes_the_server_url_as_its_root() {
+        assert_eq!(
+            parse_str("new local --selfhosted http://llm.lan:8080/v1/ --model m").unwrap(),
+            Command::New {
+                name: "local".into(),
+                byok: None,
+                selfhosted: Some("http://llm.lan:8080".into()),
+                model: Some("m".into()),
+                force: false
             }
         );
     }
@@ -194,6 +218,11 @@ mod tests {
             "setup a --force",
             "remove a --force",
             "list --bogus",
+            "new a --selfhosted",
+            "new a --selfhosted ftp://llm.lan",
+            "new a --byok --selfhosted http://llm.lan",
+            "new a --byok=deepseek --selfhosted http://llm.lan",
+            "load a --selfhosted http://llm.lan",
         ] {
             assert!(parse_str(line).is_err(), "{line:?} should fail");
         }

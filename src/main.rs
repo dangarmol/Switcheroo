@@ -6,6 +6,7 @@ mod keychain;
 mod menu;
 mod paths;
 mod providers;
+mod selfhosted;
 mod store;
 
 use std::process::ExitCode;
