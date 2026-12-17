@@ -67,6 +67,10 @@ impl Env {
             .env("HOME", self.home())
             .env("XDG_CONFIG_HOME", self.home().join("xdg"))
             .stdin(Stdio::null());
+        // Lets coverage tools count the binary's runs too.
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", profile);
+        }
         if let Some(cfg) = &self.claude_config_dir {
             cmd.env("CLAUDE_CONFIG_DIR", cfg);
         }
