@@ -1,0 +1,119 @@
+# Switcheroo design
+
+Switcheroo is a small Rust CLI that keeps several Claude Code sessions on one
+Linux machine (a VM, or a Coder workspace used through VSCodium) and swaps
+between them: a personal account, a work account, a DeepSeek API key. Only one
+session is live at a time.
+
+## Scope
+
+- Linux only for v1. macOS (Keychain) and other ideas live in [TODO.md](../TODO.md).
+- No Windows support, ever.
+- Dependencies: `serde_json` (with `preserve_order`). Dev-only: `tempfile`.
+
+## The idea: whole-state swaps
+
+Claude Code (CLI and VSCodium/Coder extension alike) keeps its state in three
+files. A session is a copy of those three files. Switching sessions saves the
+live files into the current session and copies the other session's files in.
+
+| Live file | Holds |
+|---|---|
+| `~/.claude/.credentials.json` | OAuth access/refresh tokens |
+| `~/.claude.json` | Logged-in account, per-project history, caches |
+| `~/.claude/settings.json` | Settings, including `env` (used for DeepSeek) |
+
+With `CLAUDE_CONFIG_DIR=X` set, the files are `X/.credentials.json`,
+`X/.claude.json` and `X/settings.json`.
+
+Because the whole files move, each session has its own project history and
+settings. Saving the live state on every switch also keeps the rotating OAuth
+refresh tokens current, so switching back always works.
+
+A file missing from the live state is missing from the saved session, and
+loading that session removes the live file: the saved copy is an exact mirror.
+
+## Storage
+
+```
+$XDG_CONFIG_HOME/switcheroo/        (default ~/.config/switcheroo, 0700)
+  active                            name of the live session
+  sessions/<name>/                  0700
+    .credentials.json .claude.json settings.json   (0600, whichever exist)
+```
+
+Session names: `[A-Za-z0-9_-]{1,32}`. Anything else (including `..`, `/`) is rejected.
+
+Every write is atomic: write a temp file with mode 0600 in the same directory,
+`fsync`, then `rename` over the target.
+
+## Commands
+
+| Command | Effect |
+|---|---|
+| `setup <name>` | First command, run once. Saves the live state as session `<name>` and marks it live. |
+| `new <name>` | Saves the live state into the live session, then logs out locally so Claude Code shows its login screen: removes `.credentials.json`, the `oauthAccount` key of `.claude.json` and the DeepSeek `env` keys of `settings.json`. Log in through the extension or `claude /login`; the new login belongs to `<name>` and is saved by the next `new` or `load`. Nothing is logged out on Anthropic's side. |
+| `new <name> --deepseek [--model M]` | Like `new`, then reads a DeepSeek API key from stdin (never argv, so it stays out of shell history) and writes the DeepSeek `env` keys. |
+| `load <name>` | Saves the live state into the live session, then copies `<name>` in. |
+| `list` | Sessions with their account email (or "DeepSeek"), live one marked. |
+| `current` | The live session. |
+| `remove <name>` | Deletes a session that isn't live. |
+
+`new` and `load` end by reminding the user to reload the VSCodium/Coder window
+and restart running `claude` sessions.
+
+`new` and `load` are the only places where Switcheroo edits inside a file
+rather than copying it, and only to prepare an empty session.
+
+### DeepSeek env keys
+
+```
+ANTHROPIC_BASE_URL            https://api.deepseek.com/anthropic
+ANTHROPIC_AUTH_TOKEN          <key>
+ANTHROPIC_MODEL               deepseek-chat (or --model)
+ANTHROPIC_SMALL_FAST_MODEL    deepseek-chat (or --model)
+API_TIMEOUT_MS                600000
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC  1
+```
+
+## Safety check
+
+Before saving the live state into the live session, `new` and `load` compare
+`oauthAccount.accountUuid` of the live `.claude.json` with the saved copy. If
+both exist and differ, someone logged in to another account by hand, and
+saving would overwrite the session with the wrong account: Switcheroo refuses
+and names the account it found. `--force` saves anyway.
+
+## Known risks
+
+- A Claude Code process still running after a switch keeps the old session in
+  memory and may write it back to the live files (refreshed tokens, project
+  history). Reloading the window after switching avoids this; the safety check
+  catches the account case.
+- Secrets are stored in plain files with mode 0600, the same protection Claude
+  Code gives its own credentials on Linux.
+
+## Test strategy
+
+Written test-first.
+
+- **Unit tests** (in modules): name validation; argument parsing; path
+  resolution with and without `CLAUDE_CONFIG_DIR`; atomic write sets mode
+  0600 and leaves no temp file; logging out removes `oauthAccount` and the
+  DeepSeek `env` keys and keeps every other key in order; adding DeepSeek keys
+  creates `env` when missing.
+- **Integration tests** (`tests/`): run the real binary
+  (`CARGO_BIN_EXE_switcheroo`) with `HOME`, `XDG_CONFIG_HOME` and
+  `CLAUDE_CONFIG_DIR` pointed at a temp dir holding fake Claude files. Cases:
+  `setup` then `setup` again refuses; `new` and `load` before `setup` refuse;
+  `new` → fake login → `load` back restores the first session byte for byte;
+  token refreshed while live is kept after switching away and back; missing
+  live files are mirrored as missing; DeepSeek session round trip and the key
+  never appearing in stdout/stderr; safety check refuses and `--force`
+  overrides; `remove` refuses the live session; mode of every written file
+  and directory.
+- Every path comes from those environment variables, so no test can touch the
+  real `~/.claude`.
+- CI runs fmt, clippy (`-D warnings`), tests as a non-root user, coverage,
+  dependency audit, release build and the GitLab SAST and secret-detection
+  scanners.
