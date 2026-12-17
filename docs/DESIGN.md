@@ -2,8 +2,8 @@
 
 Switcheroo is a small Rust CLI that keeps several Claude Code sessions on one
 Linux machine (a VM, or a Coder workspace used through VSCodium) and swaps
-between them: a personal account, a work account, a DeepSeek API key. Only one
-session is live at a time.
+between them: a personal account, a work account, an API key from another
+provider. Only one session is live at a time.
 
 ## Scope
 
@@ -20,7 +20,7 @@ live files into the current session and copies the other session's files in.
 |---|---|
 | `~/.claude/.credentials.json` | OAuth access/refresh tokens |
 | `~/.claude.json` | Logged-in account, per-project history, caches |
-| `~/.claude/settings.json` | Settings, including `env` (used for DeepSeek) |
+| `~/.claude/settings.json` | Settings, including `env` (used for API keys) |
 
 With `CLAUDE_CONFIG_DIR=X` set, the files are `X/.credentials.json`,
 `X/.claude.json` and `X/settings.json`.
@@ -51,10 +51,10 @@ Every write is atomic: write a temp file with mode 0600 in the same directory,
 | Command | Effect |
 |---|---|
 | `setup <name>` | First command, run once. Saves the live state as session `<name>` and marks it live. |
-| `new <name>` | Saves the live state into the live session, then logs out locally so Claude Code shows its login screen: removes `.credentials.json`, the `oauthAccount` key of `.claude.json` and the DeepSeek `env` keys of `settings.json`. Log in through the extension or `claude /login`; the new login belongs to `<name>` and is saved by the next `new` or `load`. Nothing is logged out on Anthropic's side. |
-| `new <name> --deepseek [--model M]` | Like `new`, then reads a DeepSeek API key from stdin (never argv, so it stays out of shell history) and writes the DeepSeek `env` keys. |
+| `new <name>` | Saves the live state into the live session, then logs out locally so Claude Code shows its login screen: removes `.credentials.json`, the `oauthAccount` key of `.claude.json` and every provider `env` key of `settings.json`. Log in through the extension or `claude /login`; the new login belongs to `<name>` and is saved by the next `new` or `load`. Nothing is logged out on Anthropic's side. |
+| `new <name> --byok[=<provider>] [--model M]` | Like `new`, but for an API key (bring your own key). Without a provider, an arrow-key menu asks for one. Then reads the key from stdin (hidden on a terminal; never argv, so it stays out of shell history) and writes the provider's `env` keys. |
 | `load <name>` | Saves the live state into the live session, then copies `<name>` in. |
-| `list` | Sessions with their account email (or "DeepSeek"), live one marked. |
+| `list` | Sessions with their account email or provider, live one marked. |
 | `current` | The live session. |
 | `remove <name>` | Deletes a session that isn't live. |
 
@@ -64,22 +64,30 @@ and restart running `claude` sessions.
 `new` and `load` are the only places where Switcheroo edits inside a file
 rather than copying it, and only to prepare an empty session.
 
-### DeepSeek env keys
+### Providers (`--byok`)
 
-DeepSeek's documented Claude Code settings. `--model` replaces every model
-setting.
+`src/providers.rs` holds one row per provider, with data only: an id, a menu
+name, the base URL, which `env` key carries the API key, and other settings.
+The values come from each provider's own Claude Code guide. Adding a provider
+means adding a row.
 
-```
-ANTHROPIC_BASE_URL               https://api.deepseek.com/anthropic
-ANTHROPIC_AUTH_TOKEN             <key>
-ANTHROPIC_MODEL                  deepseek-flash[1m]
-ANTHROPIC_DEFAULT_OPUS_MODEL     deepseek-flash[1m]
-ANTHROPIC_DEFAULT_SONNET_MODEL   deepseek-flash[1m]
-ANTHROPIC_DEFAULT_HAIKU_MODEL    deepseek-flash
-CLAUDE_CODE_SUBAGENT_MODEL       deepseek-flash
-CLAUDE_CODE_EFFORT_LEVEL         max
-CLAUDE_CODE_AUTO_COMPACT_WINDOW  786432
-```
+- Anthropic itself takes the key in `ANTHROPIC_API_KEY` and needs no base URL.
+  Every other provider takes it in `ANTHROPIC_AUTH_TOKEN` with an
+  `ANTHROPIC_BASE_URL`.
+- Providers with several plans (different URLs and key types) get one row per
+  plan.
+- `--model M` replaces every model setting a provider sets, or sets
+  `ANTHROPIC_MODEL` if it sets none. Provider model names change every few
+  months; this keeps a stale default from blocking anyone.
+- Writing a provider's keys first removes every key any provider sets, so
+  switching provider never leaves stray settings behind.
+- Amazon Bedrock and Google Vertex AI are not providers here: they
+  authenticate with cloud credentials, not a pasted key.
+
+The menu (`src/menu.rs`) puts the terminal in raw mode with `stty` and redraws
+itself with ANSI escape codes: no dependency. Its logic runs on any byte
+stream, so unit tests feed it key presses. Without a terminal, `--byok` alone
+fails and lists the provider ids to use with `--byok=<provider>`.
 
 ## Safety check
 
@@ -105,16 +113,17 @@ Written test-first.
 - **Unit tests** (in modules): name validation; argument parsing; path
   resolution with and without `CLAUDE_CONFIG_DIR`; atomic write sets mode
   0600 and leaves no temp file; logging out removes `oauthAccount` and the
-  DeepSeek `env` keys and keeps every other key in order; adding DeepSeek keys
-  creates `env` when missing.
+  provider `env` keys and keeps every other key in order; adding provider keys
+  creates `env` when missing and replaces a previous provider's keys; the
+  provider table is consistent; the menu's key handling and drawing.
 - **Integration tests** (`tests/`): run the real binary
   (`CARGO_BIN_EXE_switcheroo`) with `HOME`, `XDG_CONFIG_HOME` and
   `CLAUDE_CONFIG_DIR` pointed at a temp dir holding fake Claude files. Cases:
   `setup` then `setup` again refuses; `new` and `load` before `setup` refuse;
   `new` → fake login → `load` back restores the first session byte for byte;
   token refreshed while live is kept after switching away and back; missing
-  live files are mirrored as missing; DeepSeek session round trip and the key
-  never appearing in stdout/stderr; safety check refuses and `--force`
+  live files are mirrored as missing; API key session round trip and the key
+  never appearing in stdout/stderr; `--byok` without a terminal; safety check refuses and `--force`
   overrides; `remove` refuses the live session; mode of every written file
   and directory.
 - Every path comes from those environment variables, so no test can touch the
