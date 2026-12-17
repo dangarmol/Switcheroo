@@ -1,13 +1,16 @@
 //! Command-line parsing. Hand-written: there are only a few commands and flags.
 
+use crate::providers::{self, PROVIDERS};
+
 pub const USAGE: &str = "\
 Usage: switcheroo <command>
 
 Commands:
   setup <name>                     Name the live Claude Code session (run once, first)
   new <name> [--force]             Save the live session and start an empty one
-  new <name> --deepseek [--model M] [--force]
-                                   Same, using a DeepSeek API key read from stdin
+  new <name> --byok[=<provider>] [--model M] [--force]
+                                   Same, using an API key read from stdin; without
+                                   a provider, a menu lists them
   load <name> [--force]            Save the live session and switch to <name>
   list                             List sessions, the live one marked with *
   current                          Print the live session
@@ -15,9 +18,19 @@ Commands:
 
 Options:
   --force      Save the live session even if another account is logged in
+  --model M    With --byok: use model M instead of the provider's defaults
   -h, --help   Show this help
   -V, --version
 ";
+
+/// How `new --byok` picks its provider.
+#[derive(Debug, PartialEq)]
+pub enum Byok {
+    /// `--byok`: ask with a menu.
+    Menu,
+    /// `--byok=<id>`.
+    Provider(&'static providers::Provider),
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -26,7 +39,7 @@ pub enum Command {
     },
     New {
         name: String,
-        deepseek: bool,
+        byok: Option<Byok>,
         model: Option<String>,
         force: bool,
     },
@@ -43,11 +56,19 @@ pub enum Command {
     Version,
 }
 
+fn provider_ids() -> String {
+    PROVIDERS
+        .iter()
+        .map(|provider| provider.id)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut positional = Vec::new();
     let mut force = false;
-    let mut deepseek = false;
+    let mut byok = None;
     let mut model = None;
 
     let mut iter = args.iter();
@@ -56,11 +77,17 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--force" => force = true,
-            "--deepseek" => deepseek = true,
+            "--byok" => byok = Some(Byok::Menu),
             "--model" => match iter.next() {
                 Some(value) => model = Some(value.clone()),
                 None => return Err("--model needs a value".into()),
             },
+            flag if flag.starts_with("--byok=") => {
+                let id = &flag["--byok=".len()..];
+                let provider = providers::find(id)
+                    .ok_or_else(|| format!("unknown provider {id:?}; known: {}", provider_ids()))?;
+                byok = Some(Byok::Provider(provider));
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => positional.push(arg.as_str()),
         }
@@ -71,14 +98,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     };
     let flags_allowed = match command {
         "new" => true,
-        "load" => !deepseek && model.is_none(),
-        _ => !force && !deepseek && model.is_none(),
+        "load" => byok.is_none() && model.is_none(),
+        _ => !force && byok.is_none() && model.is_none(),
     };
     if !flags_allowed {
         return Err(format!("option not supported by {command}"));
     }
-    if model.is_some() && !deepseek {
-        return Err("--model needs --deepseek".into());
+    if model.is_some() && byok.is_none() {
+        return Err("--model needs --byok".into());
     }
 
     let name = || match rest {
@@ -93,7 +120,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "setup" => Ok(Command::Setup { name: name()? }),
         "new" => Ok(Command::New {
             name: name()?,
-            deepseek,
+            byok,
             model,
             force,
         }),
@@ -127,7 +154,7 @@ mod tests {
             parse_str("new a"),
             Ok(Command::New {
                 name: "a".into(),
-                deepseek: false,
+                byok: None,
                 model: None,
                 force: false
             })
@@ -148,15 +175,37 @@ mod tests {
     }
 
     #[test]
-    fn parses_deepseek_flags_in_any_order() {
+    fn byok_alone_asks_with_a_menu() {
         assert_eq!(
-            parse_str("new --model m ds --force --deepseek"),
+            parse_str("new ds --byok"),
             Ok(Command::New {
                 name: "ds".into(),
-                deepseek: true,
+                byok: Some(Byok::Menu),
+                model: None,
+                force: false
+            })
+        );
+    }
+
+    #[test]
+    fn byok_with_a_provider_and_flags_in_any_order() {
+        assert_eq!(
+            parse_str("new --model m ds --force --byok=deepseek"),
+            Ok(Command::New {
+                name: "ds".into(),
+                byok: Some(Byok::Provider(providers::find("deepseek").unwrap())),
                 model: Some("m".into()),
                 force: true
             })
+        );
+    }
+
+    #[test]
+    fn unknown_providers_are_listed_in_the_error() {
+        let err = parse_str("new ds --byok=nope").unwrap_err();
+        assert!(
+            err.contains("deepseek") && err.contains("anthropic"),
+            "{err}"
         );
     }
 
@@ -176,7 +225,9 @@ mod tests {
             "list x",
             "new a --model",
             "new a --model m",
-            "load a --deepseek",
+            "new a --byok=",
+            "new a --deepseek",
+            "load a --byok",
             "setup a --force",
             "remove a --force",
             "list --bogus",
