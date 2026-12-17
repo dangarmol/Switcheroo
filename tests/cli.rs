@@ -420,7 +420,7 @@ fn deepseek_session_round_trip() {
         settings["env"]["ANTHROPIC_BASE_URL"],
         "https://api.deepseek.com/anthropic"
     );
-    assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "deepseek-chat");
+    assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "deepseek-flash[1m]");
     assert_eq!(settings["env"]["MY_VAR"], "personal");
     assert_eq!(settings["model"], "opus");
     let deepseek = env.snapshot();
@@ -439,15 +439,15 @@ fn deepseek_model_can_be_chosen_and_settings_are_created_when_missing() {
     assert_ok(&env.run(&["setup", "personal"]));
 
     assert_ok(&env.run_with_stdin(
-        &["new", "ds", "--deepseek", "--model", "deepseek-reasoner"],
+        &["new", "ds", "--deepseek", "--model", "deepseek-v4-pro"],
         "sk-key\n",
     ));
 
     let settings = json(&env.settings());
-    assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "deepseek-reasoner");
+    assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "deepseek-v4-pro");
     assert_eq!(
-        settings["env"]["ANTHROPIC_SMALL_FAST_MODEL"],
-        "deepseek-reasoner"
+        settings["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+        "deepseek-v4-pro"
     );
 }
 

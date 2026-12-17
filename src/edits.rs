@@ -4,16 +4,39 @@
 use serde_json::{Map, Value, json};
 
 pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/anthropic";
-pub const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-chat";
+
+/// DeepSeek's documented Claude Code settings (api-docs.deepseek.com,
+/// "Integrate with Claude Code"), apart from the base URL and the key.
+const DEEPSEEK_SETTINGS: [(&str, &str); 7] = [
+    ("ANTHROPIC_MODEL", "deepseek-flash[1m]"),
+    ("ANTHROPIC_DEFAULT_OPUS_MODEL", "deepseek-flash[1m]"),
+    ("ANTHROPIC_DEFAULT_SONNET_MODEL", "deepseek-flash[1m]"),
+    ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash"),
+    ("CLAUDE_CODE_SUBAGENT_MODEL", "deepseek-flash"),
+    ("CLAUDE_CODE_EFFORT_LEVEL", "max"),
+    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "786432"),
+];
+
+/// The settings that name a model; `--model` replaces all of them.
+const MODEL_KEYS: [&str; 5] = [
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+];
 
 /// The `env` keys a DeepSeek session sets, and an OAuth session must not have.
-const DEEPSEEK_ENV_KEYS: [&str; 6] = [
+const DEEPSEEK_ENV_KEYS: [&str; 9] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL",
-    "API_TIMEOUT_MS",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
 fn parse_object(text: &[u8], what: &str) -> Result<Map<String, Value>, String> {
@@ -54,10 +77,11 @@ pub fn remove_deepseek_env(settings: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// `settings.json` (created if `None`) with the DeepSeek `env` keys set.
+/// `model`, if given, replaces every model setting.
 pub fn add_deepseek_env(
     settings: Option<&[u8]>,
     key: &str,
-    model: &str,
+    model: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let mut map = match settings {
         Some(text) => parse_object(text, "settings.json")?,
@@ -67,14 +91,13 @@ pub fn add_deepseek_env(
     let Value::Object(env) = env else {
         return Err("settings.json: env is not a JSON object".into());
     };
-    for (name, value) in [
-        ("ANTHROPIC_BASE_URL", DEEPSEEK_BASE_URL),
-        ("ANTHROPIC_AUTH_TOKEN", key),
-        ("ANTHROPIC_MODEL", model),
-        ("ANTHROPIC_SMALL_FAST_MODEL", model),
-        ("API_TIMEOUT_MS", "600000"),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-    ] {
+    env.insert("ANTHROPIC_BASE_URL".into(), DEEPSEEK_BASE_URL.into());
+    env.insert("ANTHROPIC_AUTH_TOKEN".into(), key.into());
+    for (name, value) in DEEPSEEK_SETTINGS {
+        let value = match model {
+            Some(model) if MODEL_KEYS.contains(&name) => model,
+            _ => value,
+        };
         env.insert(name.into(), value.into());
     }
     Ok(to_bytes(map))
@@ -127,34 +150,61 @@ mod tests {
     #[test]
     fn deepseek_env_is_added_next_to_existing_settings() {
         let input = br#"{"model":"opus","env":{"MINE":"1"}}"#;
-        let output = add_deepseek_env(Some(input), "sk-1", "deepseek-reasoner").unwrap();
+        let output = add_deepseek_env(Some(input), "sk-1", None).unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["model"], "opus");
         assert_eq!(value["env"]["MINE"], "1");
         assert_eq!(value["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-1");
-        assert_eq!(value["env"]["ANTHROPIC_MODEL"], "deepseek-reasoner");
+        // DeepSeek's documented Claude Code settings.
+        assert_eq!(value["env"]["ANTHROPIC_MODEL"], "deepseek-flash[1m]");
         assert_eq!(
-            value["env"]["ANTHROPIC_SMALL_FAST_MODEL"],
-            "deepseek-reasoner"
+            value["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"],
+            "deepseek-flash[1m]"
         );
+        assert_eq!(
+            value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
+            "deepseek-flash[1m]"
+        );
+        assert_eq!(
+            value["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+            "deepseek-flash"
+        );
+        assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-flash");
+        assert_eq!(value["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "786432");
         assert!(is_deepseek(&output));
     }
 
     #[test]
+    fn a_chosen_model_fills_every_model_slot() {
+        let output = add_deepseek_env(None, "sk-1", Some("deepseek-v4-pro")).unwrap();
+        let value: Value = serde_json::from_slice(&output).unwrap();
+        for key in [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+        ] {
+            assert_eq!(value["env"][key], "deepseek-v4-pro", "{key}");
+        }
+    }
+
+    #[test]
     fn deepseek_env_creates_settings_when_missing() {
-        let output = add_deepseek_env(None, "sk-1", DEEPSEEK_DEFAULT_MODEL).unwrap();
+        let output = add_deepseek_env(None, "sk-1", None).unwrap();
         assert_eq!(keys(&output), ["env"]);
         assert!(is_deepseek(&output));
     }
 
     #[test]
     fn deepseek_env_rejects_a_non_object_env() {
-        assert!(add_deepseek_env(Some(br#"{"env":3}"#), "k", "m").is_err());
+        assert!(add_deepseek_env(Some(br#"{"env":3}"#), "k", None).is_err());
     }
 
     #[test]
     fn removing_deepseek_env_keeps_other_env_keys() {
-        let with = add_deepseek_env(Some(br#"{"env":{"MINE":"1"}}"#), "k", "m").unwrap();
+        let with = add_deepseek_env(Some(br#"{"env":{"MINE":"1"}}"#), "k", None).unwrap();
         let without = remove_deepseek_env(&with).unwrap();
         let value: Value = serde_json::from_slice(&without).unwrap();
         assert_eq!(value["env"], json!({"MINE": "1"}));
@@ -163,7 +213,7 @@ mod tests {
 
     #[test]
     fn removing_deepseek_env_drops_an_empty_env() {
-        let with = add_deepseek_env(Some(br#"{"model":"opus"}"#), "k", "m").unwrap();
+        let with = add_deepseek_env(Some(br#"{"model":"opus"}"#), "k", None).unwrap();
         let without = remove_deepseek_env(&with).unwrap();
         assert_eq!(keys(&without), ["model"]);
     }

@@ -70,8 +70,11 @@ fn new(
     let settings = match &deepseek {
         Some(model) => {
             let key = read_api_key()?;
-            let model = model.as_deref().unwrap_or(edits::DEEPSEEK_DEFAULT_MODEL);
-            Some(edits::add_deepseek_env(settings.as_deref(), &key, model)?)
+            Some(edits::add_deepseek_env(
+                settings.as_deref(),
+                &key,
+                model.as_deref(),
+            )?)
         }
         None => settings
             .map(|bytes| edits::remove_deepseek_env(&bytes))

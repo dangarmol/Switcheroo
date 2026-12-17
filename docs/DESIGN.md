@@ -66,13 +66,19 @@ rather than copying it, and only to prepare an empty session.
 
 ### DeepSeek env keys
 
+DeepSeek's documented Claude Code settings. `--model` replaces every model
+setting.
+
 ```
-ANTHROPIC_BASE_URL            https://api.deepseek.com/anthropic
-ANTHROPIC_AUTH_TOKEN          <key>
-ANTHROPIC_MODEL               deepseek-chat (or --model)
-ANTHROPIC_SMALL_FAST_MODEL    deepseek-chat (or --model)
-API_TIMEOUT_MS                600000
-CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC  1
+ANTHROPIC_BASE_URL               https://api.deepseek.com/anthropic
+ANTHROPIC_AUTH_TOKEN             <key>
+ANTHROPIC_MODEL                  deepseek-flash[1m]
+ANTHROPIC_DEFAULT_OPUS_MODEL     deepseek-flash[1m]
+ANTHROPIC_DEFAULT_SONNET_MODEL   deepseek-flash[1m]
+ANTHROPIC_DEFAULT_HAIKU_MODEL    deepseek-flash
+CLAUDE_CODE_SUBAGENT_MODEL       deepseek-flash
+CLAUDE_CODE_EFFORT_LEVEL         max
+CLAUDE_CODE_AUTO_COMPACT_WINDOW  786432
 ```
 
 ## Safety check
