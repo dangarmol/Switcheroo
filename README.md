@@ -56,9 +56,24 @@ model instead of the provider's defaults.
 
 ## Install
 
+The repository is private, so install over SSH, with the same key you use
+for `git clone`:
+
 ```sh
-cargo install --git https://github.com/dangarmol/Switcheroo.git
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --locked \
+    --git https://github.com/dangarmol/Switcheroo.git
 ```
+
+`CARGO_NET_GIT_FETCH_WITH_CLI` makes Cargo fetch with the `git` command, which
+reads `~/.ssh/config` and your key files; Cargo's built-in git only asks the
+SSH agent. To make it permanent, add this to `~/.cargo/config.toml`:
+
+```toml
+[net]
+git-fetch-with-cli = true
+```
+
+Run the same command again to update.
 
 ## Development
 
