@@ -1,2 +1,4 @@
 /target
 /.agents/scratchpad/
+/.cargo/
+/.rustup/
