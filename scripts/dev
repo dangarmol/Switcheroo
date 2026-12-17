@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run a command in the Ubuntu dev container, e.g. `scripts/dev cargo test`.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+image="switcheroo-dev"
+
+docker build --quiet --tag "$image" --file "$root/docker/dev.Dockerfile" "$root/docker" >/dev/null
+
+tty_flags=()
+[ -t 0 ] && tty_flags=(-it)
+
+# The registry and target dir live in volumes, so Linux build output never
+# lands in the macOS checkout.
+exec docker run --rm "${tty_flags[@]}" \
+    -v "$root:/work" \
+    -v switcheroo-cargo-registry:/home/dev/.cargo/registry \
+    -v switcheroo-target:/work/target \
+    "$image" "${@:-bash}"
