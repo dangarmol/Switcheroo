@@ -35,14 +35,16 @@ pub static PROVIDERS: &[Provider] = &[
         settings: &[],
     },
     Provider {
-        // api-docs.deepseek.com: Integrate with Claude Code
+        // api-docs.deepseek.com: Integrate with Claude Code, except the Opus
+        // slot: the guide maps it to flash too, which leaves the model picker
+        // without DeepSeek's Pro model.
         id: "deepseek",
         name: "DeepSeek",
         base_url: Some("https://api.deepseek.com/anthropic"),
         key_var: "ANTHROPIC_AUTH_TOKEN",
         settings: &[
             ("ANTHROPIC_MODEL", "deepseek-flash[1m]"),
-            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "deepseek-flash[1m]"),
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "deepseek-v4-pro[1m]"),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", "deepseek-flash[1m]"),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "deepseek-flash"),
@@ -230,6 +232,30 @@ mod tests {
         );
         assert_eq!(env[1], ("ANTHROPIC_AUTH_TOKEN", "sk-1".into()));
         assert!(env.contains(&("ANTHROPIC_DEFAULT_HAIKU_MODEL", "deepseek-flash".into())));
+    }
+
+    #[test]
+    fn deepseek_offers_pro_in_the_opus_slot_and_flash_elsewhere() {
+        let env = find("deepseek").unwrap().env("k", None);
+        let model = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(
+            model("ANTHROPIC_DEFAULT_OPUS_MODEL"),
+            Some("deepseek-v4-pro[1m]")
+        );
+        assert_eq!(model("ANTHROPIC_MODEL"), Some("deepseek-flash[1m]"));
+        assert_eq!(
+            model("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+            Some("deepseek-flash[1m]")
+        );
+        assert_eq!(
+            model("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+            Some("deepseek-flash")
+        );
+        assert_eq!(model("CLAUDE_CODE_SUBAGENT_MODEL"), Some("deepseek-flash"));
     }
 
     #[test]
