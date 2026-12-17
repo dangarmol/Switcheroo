@@ -49,9 +49,13 @@ and saves it in the session as `.credentials.json` like on Linux.
   Allow" avoids the prompt on later switches.
 - With `CLAUDE_CONFIG_DIR` set, Claude Code uses a differently named item;
   Switcheroo refuses that case on macOS for now.
-- Tests run on Linux against a fake `security` script, and CI lints the macOS
-  build for both architectures. Building and running on a real Mac is a manual
-  check.
+- Unit tests run against a fake `security` script on both platforms, and CI
+  lints the macOS build for both architectures. The integration tests are
+  Linux-only: on macOS a fake home does not redirect the Keychain, so they
+  would touch the real Claude Code login.
+- On a real Mac, `scripts/macos-keychain-check.sh <binary>` runs the binary
+  against the real `security` tool and login keychain, using a throwaway
+  account name so Claude Code's own item is never touched.
 
 ## Storage
 
