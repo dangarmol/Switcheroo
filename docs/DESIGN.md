@@ -1,13 +1,13 @@
 # Switcheroo design
 
 Switcheroo is a small Rust CLI that keeps several Claude Code sessions on one
-Linux machine (a VM, or a Coder workspace used through VSCodium) and swaps
-between them: a personal account, a work account, an API key from another
-provider. Only one session is live at a time.
+machine (a Linux VM, a Coder workspace used through VSCodium, or a Mac) and
+swaps between them: a personal account, a work account, an API key from
+another provider. Only one session is live at a time.
 
 ## Scope
 
-- Linux only for v1 (no Windows support).
+- Linux and macOS (no Windows support).
 - Dependencies: `serde_json` (with `preserve_order`). Dev-only: `tempfile`.
 
 ## The idea: whole-state swaps
@@ -31,6 +31,26 @@ refresh tokens current, so switching back always works.
 
 A file missing from the live state is missing from the saved session, and
 loading that session removes the live file: the saved copy is an exact mirror.
+
+### macOS
+
+On macOS Claude Code keeps its OAuth credentials in the login Keychain instead
+of `.credentials.json`: a generic password with service
+`Claude Code-credentials` and the user's login name (`$USER`) as account. The
+other two files are where they are on Linux. Switcheroo reads and writes that
+item with the `security` tool that ships with macOS, so no dependency is added,
+and saves it in the session as `.credentials.json` like on Linux.
+
+- Writing goes through `security -i`, which reads the command from stdin, so
+  the credentials never appear in the process list. The value is read back
+  afterwards to confirm the write.
+- The first time, macOS asks whether `security` may read the item; "Always
+  Allow" avoids the prompt on later switches.
+- With `CLAUDE_CONFIG_DIR` set, Claude Code uses a differently named item;
+  Switcheroo refuses that case on macOS for now.
+- Tests run on Linux against a fake `security` script, and CI lints the macOS
+  build for both architectures. Building and running on a real Mac is a manual
+  check.
 
 ## Storage
 

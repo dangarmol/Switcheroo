@@ -1,8 +1,9 @@
 # Switcheroo
 
-Switch Claude Code between saved sessions on Linux, including the VSCodium
-and Coder extensions: your personal and work logins, and API keys from other
-providers (bring your own key).
+Switch Claude Code between saved sessions on Linux and macOS, including the
+VSCodium and Coder extensions: your personal and work logins, and API keys
+from other providers (bring your own key). On macOS the login lives in the
+Keychain; the first switch asks whether `security` may read it.
 
 > Status: in development. See [docs/DESIGN.md](docs/DESIGN.md).
 
