@@ -660,3 +660,74 @@ fn version_help_and_usage_errors() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
+
+// --- completions -------------------------------------------------------------
+
+/// What the shell's completer gets for `switcheroo <words>`, asked the way the
+/// fish script asks (`COMPLETE=fish switcheroo -- switcheroo <words>`).
+fn complete(env: &Env, words: &[&str]) -> Vec<String> {
+    let mut args = vec!["--", "switcheroo"];
+    args.extend(words);
+    let out = env.command(&args).env("COMPLETE", "fish").output().unwrap();
+    assert_ok(&out);
+    stdout(&out)
+        .lines()
+        .map(|line| line.split('\t').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn completion_scripts_are_printed_for_each_shell() {
+    let env = Env::new();
+    for shell in ["bash", "zsh", "fish"] {
+        let out = env.command(&[]).env("COMPLETE", shell).output().unwrap();
+        assert_ok(&out);
+        assert!(stdout(&out).contains("switcheroo"), "{shell}");
+    }
+}
+
+#[test]
+fn completes_commands_and_options() {
+    let env = Env::new();
+    let commands = complete(&env, &["l"]);
+    assert!(commands.contains(&"list".to_string()), "{commands:?}");
+    assert!(commands.contains(&"load".to_string()), "{commands:?}");
+
+    let options = complete(&env, &["new", "x", "--"]);
+    assert!(options.contains(&"--byok".to_string()), "{options:?}");
+    assert!(options.contains(&"--force".to_string()), "{options:?}");
+}
+
+#[test]
+fn completes_provider_ids() {
+    let env = Env::new();
+    let providers = complete(&env, &["new", "x", "--byok="]);
+    assert!(
+        providers.contains(&"--byok=deepseek".to_string()),
+        "{providers:?}"
+    );
+}
+
+#[test]
+fn completes_session_names_for_load_and_remove() {
+    let env = Env::new();
+    env.login("personal", "t1");
+    assert_ok(&env.run(&["setup", "personal"]));
+    assert_ok(&env.run(&["new", "work"]));
+
+    assert_eq!(complete_values(&env, &["load", ""]), ["personal", "work"]);
+    assert_eq!(complete_values(&env, &["remove", "w"]), ["work"]);
+}
+
+#[test]
+fn completes_no_session_names_before_setup() {
+    let env = Env::new();
+    assert!(complete_values(&env, &["load", ""]).is_empty());
+}
+
+/// Like `complete`, without the options offered next to the values.
+fn complete_values(env: &Env, words: &[&str]) -> Vec<String> {
+    let mut values = complete(env, words);
+    values.retain(|value| !value.starts_with('-'));
+    values
+}

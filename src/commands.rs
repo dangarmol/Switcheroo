@@ -3,7 +3,7 @@
 use std::io::{BufRead, IsTerminal};
 use std::process::Command as Process;
 
-use crate::cli::{Byok, Command};
+use crate::cli::Command;
 use crate::edits;
 use crate::fsutil::{read_optional, write_private};
 use crate::menu;
@@ -31,7 +31,6 @@ pub fn run(command: Command, paths: &Paths) -> Result<(), String> {
             Ok(())
         }
         Command::Remove { name } => remove(&store, &name),
-        Command::Help | Command::Version => unreachable!("handled in main"),
     }
 }
 
@@ -53,7 +52,7 @@ fn new(
     store: &Store,
     paths: &Paths,
     name: &str,
-    byok: Option<Byok>,
+    byok: Option<Option<&'static Provider>>,
     model: Option<&str>,
     force: bool,
 ) -> Result<(), String> {
@@ -66,10 +65,11 @@ fn new(
 
     // Work out every change, including asking for the key, before touching
     // anything.
+    // `--byok=<provider>`, or `--byok` alone: ask with the menu.
     let provider = match byok {
         None => None,
-        Some(Byok::Provider(provider)) => Some(provider),
-        Some(Byok::Menu) => Some(choose_provider()?),
+        Some(Some(provider)) => Some(provider),
+        Some(None) => Some(choose_provider()?),
     };
     let claude_json = read_optional(&paths.claude_json)?
         .map(|bytes| edits::log_out(&bytes))
