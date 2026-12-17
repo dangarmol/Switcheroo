@@ -1,0 +1,18 @@
+[package]
+name = "switcheroo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Switch Claude Code between saved sessions (personal, work, DeepSeek)"
+license = "MIT"
+repository = "https://gitlab.casagarmol.net/Homelab/Switcheroo"
+
+[dependencies]
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = true
