@@ -1,29 +1,103 @@
-# You can override the included template(s) by including variable overrides
-# SAST customization: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
-# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
-# Dependency Scanning customization: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
-# Container Scanning customization: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
-# Note that environment variables can be set in several places
-# See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
+# Checks for every merge request and for main.
+# Scanner settings: https://docs.gitlab.com/user/application_security/sast/
+# and https://docs.gitlab.com/user/application_security/secret_detection/pipeline/
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
 stages:
-- build
-- test
-- deploy
-- review
-- dast
-- staging
-- canary
-- production
-- incremental rollout 10%
-- incremental rollout 25%
-- incremental rollout 50%
-- incremental rollout 100%
-- performance
-- cleanup
-- secret-detection
-sast:
-  stage: test
+  - lint
+  - test
+  - build
+
 include:
-- template: Auto-DevOps.gitlab-ci.yml
-secret_detection:
-  stage: secret-detection
+  - template: Jobs/SAST.gitlab-ci.yml
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+
+variables:
+  # Toolchain inside the project dir: cacheable, and usable by the non-root test user.
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  RUSTUP_HOME: $CI_PROJECT_DIR/.rustup
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+# Same base as the dev container (docker/dev.Dockerfile).
+.rust:
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends build-essential ca-certificates curl git >/dev/null
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - >
+      command -v rustup ||
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+      sh -s -- -y --profile minimal --no-modify-path
+    - rustup component add clippy rustfmt llvm-tools-preview
+    - cargo --version
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths:
+      - .cargo/bin/
+      - .cargo/registry/
+      - .rustup/
+      - target/
+
+fmt:
+  extends: .rust
+  stage: lint
+  script:
+    - cargo fmt --all --check
+
+clippy:
+  extends: .rust
+  stage: lint
+  script:
+    - cargo clippy --locked --all-targets -- -D warnings
+
+test:
+  extends: .rust
+  stage: test
+  script:
+    # Run as a non-root user: file-permission tests are meaningless as root.
+    - useradd --create-home tester
+    - chown -R tester "$CI_PROJECT_DIR"
+    - su tester -c "env PATH=$PATH CARGO_HOME=$CARGO_HOME RUSTUP_HOME=$RUSTUP_HOME cargo test --locked --all-targets"
+
+coverage:
+  extends: .rust
+  stage: test
+  script:
+    - command -v cargo-llvm-cov || cargo install --locked cargo-llvm-cov
+    - cargo llvm-cov --locked --cobertura --output-path coverage.xml
+    - cargo llvm-cov report --summary-only
+  coverage: '/^TOTAL\s+(?:\S+\s+){8}(\d+\.\d+)%/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+deny:
+  extends: .rust
+  stage: test
+  script:
+    # Known vulnerabilities, licenses and duplicate crates (deny.toml).
+    - command -v cargo-deny || cargo install --locked cargo-deny
+    - cargo deny --locked check
+
+build:
+  extends: .rust
+  stage: build
+  script:
+    - cargo build --locked --release
+    - ./target/release/switcheroo --version
+  artifacts:
+    paths:
+      - target/release/switcheroo
+    expire_in: 1 week

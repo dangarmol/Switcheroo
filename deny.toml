@@ -1,0 +1,17 @@
+# cargo-deny: run in CI by the `deny` job.
+
+[advisories]
+# Fail on any RustSec advisory: vulnerabilities, unmaintained or yanked crates.
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
