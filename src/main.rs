@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod edits;
 mod fsutil;
+mod keychain;
 mod menu;
 mod paths;
 mod providers;
@@ -25,7 +26,8 @@ fn main() -> ExitCode {
         Command::Help => print!("{}", cli::USAGE),
         Command::Version => println!("switcheroo {}", env!("CARGO_PKG_VERSION")),
         command => {
-            let result = Paths::from_env(|name| std::env::var(name).ok())
+            let macos = cfg!(target_os = "macos");
+            let result = Paths::from_env(|name| std::env::var(name).ok(), macos)
                 .and_then(|paths| commands::run(command, &paths));
             if let Err(err) = result {
                 eprintln!("switcheroo: {err}");
