@@ -12,6 +12,7 @@ use crate::paths::Paths;
 use crate::providers::{PROVIDERS, Provider};
 use crate::selfhosted;
 use crate::store::{Store, validate_name};
+use crate::table::{self, Cell, Style};
 use crate::usage::{self, Limit, Login, Problem, Usage};
 
 const CREDENTIALS: &str = ".credentials.json";
@@ -339,55 +340,58 @@ fn list(store: &Store, paths: &Paths, usage: bool) -> Result<(), String> {
 }
 
 fn list_usage(store: &Store, paths: &Paths, sessions: &[Listed]) -> Result<(), String> {
-    let mut rows =
-        vec![["  NAME", "ACCOUNT", "SESSION (5H)", "WEEKLY", "STATUS"].map(String::from)];
+    let header = ["  NAME", "ACCOUNT", "SESSION (5H)", "WEEKLY", "STATUS"];
+    let mut rows = vec![header.map(|title| Cell::new(title, Style::Dim))];
     let mut warnings = Vec::new();
     for session in sessions {
         let (usage, status) = if !session.claude_login {
-            (None, "-".into())
+            (None, Cell::new("-", Style::Dim))
         } else {
             match current_usage(store, paths, session) {
-                Ok(usage) => (Some(usage), "current".into()),
+                Ok(usage) => (Some(usage), Cell::new("✓ current", Style::Green)),
                 Err(problem) => {
                     if let Problem::Failed(err) = &problem {
                         warnings.push(format!("{}: {err}", session.name));
                     }
-                    cached_usage(session, problem.status())
+                    cached_usage(session, &problem)
                 }
             }
         };
         let limit = |limit: fn(&Usage) -> Option<&Limit>| {
             usage::describe(usage.as_ref().and_then(limit), now_ms())
         };
+        let style = if session.live {
+            Style::Bold
+        } else {
+            Style::Plain
+        };
         rows.push([
-            format!("{} {}", session.marker(), session.name),
-            session.label.clone(),
+            Cell::new(format!("{} {}", session.marker(), session.name), style),
+            Cell::new(&session.label, style),
             limit(|usage| usage.session.as_ref()),
             limit(|usage| usage.weekly.as_ref()),
             status,
         ]);
     }
 
-    let width = |column: usize| rows.iter().map(|row| row[column].len()).max().unwrap_or(0);
-    let [w0, w1, w2, w3] = [0, 1, 2, 3].map(width);
-    for [name, label, five_hour, weekly, status] in &rows {
-        println!("{name:<w0$}  {label:<w1$}  {five_hour:<w2$}  {weekly:<w3$}  {status}");
-    }
+    print!("{}", table::render(&rows, table::colours_wanted()));
     for warning in warnings {
         eprintln!("switcheroo: {warning}");
     }
     Ok(())
 }
 
-/// The last limits Claude Code saw, if any, with their age added to `status`.
-fn cached_usage(session: &Listed, status: &str) -> (Option<Usage>, String) {
-    match session.claude_json.as_deref().and_then(usage::cached) {
-        Some((usage, fetched_at)) => {
-            let age = usage::duration(now_ms().saturating_sub(fetched_at) / 1000);
-            (Some(usage), format!("{status}, limits from {age} ago"))
-        }
-        None => (None, status.to_string()),
-    }
+/// The last limits Claude Code saw, if any, and a status with their age.
+fn cached_usage(session: &Listed, problem: &Problem) -> (Option<Usage>, Cell) {
+    let (status, style) = problem.status();
+    let mut status = Cell::new(status, style);
+    let cached = session.claude_json.as_deref().and_then(usage::cached);
+    let usage = cached.map(|(usage, fetched_at)| {
+        let age = usage::duration(now_ms().saturating_sub(fetched_at) / 1000);
+        status.0.push((format!(" · {age} old"), Style::Dim));
+        usage
+    });
+    (usage, status)
 }
 
 /// Asks Anthropic for the limits of a session's claude.ai login. A saved login

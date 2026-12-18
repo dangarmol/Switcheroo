@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::curl;
 use crate::edits;
+use crate::table::{Cell, Style};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
@@ -40,15 +41,16 @@ impl Problem {
         }
     }
 
-    /// How `list --usage` shows it.
-    pub fn status(&self) -> &'static str {
+    /// How `list --usage` shows it: `✗` the login is gone, `!` it needs
+    /// renewing, `?` it could not be checked.
+    pub fn status(&self) -> (&'static str, Style) {
         match self {
-            Problem::LoggedOut => "logged out",
-            Problem::Expired => "login expired",
-            Problem::Rejected => "login rejected",
-            Problem::Offline => "can't check: offline",
-            Problem::RateLimited => "can't check: too many requests",
-            Problem::Failed(_) => "can't check: error",
+            Problem::LoggedOut => ("✗ logged out", Style::Red),
+            Problem::Expired => ("! login expired", Style::Yellow),
+            Problem::Rejected => ("! login rejected", Style::Yellow),
+            Problem::Offline => ("? offline", Style::Yellow),
+            Problem::RateLimited => ("? too many requests", Style::Yellow),
+            Problem::Failed(_) => ("? error", Style::Yellow),
         }
     }
 }
@@ -215,17 +217,38 @@ impl Login {
     }
 }
 
-/// One limit as `list --usage` shows it.
-pub fn describe(limit: Option<&Limit>, now_ms: u64) -> String {
+/// One limit as `list --usage` shows it: a bar, the percentage used and the
+/// time left until it resets.
+pub fn describe(limit: Option<&Limit>, now_ms: u64) -> Cell {
     let Some(limit) = limit else {
-        return "-".into();
+        return Cell::new("-", Style::Dim);
     };
     let now = now_ms / 1000;
-    match limit.resets_at {
-        Some(at) if at <= now => "reset since".into(),
-        Some(at) => format!("{:.0}%, resets in {}", limit.percent, duration(at - now)),
-        None => format!("{:.0}%", limit.percent),
+    if limit.resets_at.is_some_and(|at| at <= now) {
+        // An old number, and the limit has started again since.
+        return Cell::new(format!("{}    ? reset", bar(0.0)), Style::Dim);
     }
+    let style = match limit.percent {
+        100.0.. => Style::Purple,
+        90.0.. => Style::Red,
+        70.0.. => Style::Orange,
+        50.0.. => Style::Yellow,
+        _ => Style::Green,
+    };
+    let used = format!("{} {:>3.0}%", bar(limit.percent), limit.percent);
+    let mut cell = Cell::new(used, style);
+    if let Some(at) = limit.resets_at {
+        cell.0
+            .push((format!(" ↻ {}", duration(at - now)), Style::Dim));
+    }
+    cell
+}
+
+/// Ten blocks: any use shows at least one, and only 100% fills them all.
+fn bar(percent: f64) -> String {
+    let full = (percent / 10.0) as usize;
+    let full = if percent > 0.0 { full.clamp(1, 10) } else { 0 };
+    "█".repeat(full) + &"░".repeat(10 - full)
 }
 
 /// A duration in its two largest units, like `2d 11h`.
@@ -305,15 +328,59 @@ mod tests {
 
     #[test]
     fn describes_limits() {
-        let limit = |percent, resets_at| Some(Limit { percent, resets_at });
-        let describe = |limit: Option<Limit>| describe(limit.as_ref(), 1_000_000);
-        assert_eq!(describe(None), "-");
-        assert_eq!(describe(limit(0.0, None)), "0%");
-        assert_eq!(describe(limit(90.0, Some(1000))), "reset since");
+        let describe =
+            |percent, resets_at| describe(Some(&Limit { percent, resets_at }), 1_000_000);
+        assert_eq!(super::describe(None, 0), Cell::new("-", Style::Dim));
         assert_eq!(
-            describe(limit(90.0, Some(1000 + 6780))),
-            "90%, resets in 1h 53m"
+            describe(0.0, None),
+            Cell::new("░░░░░░░░░░   0%", Style::Green)
         );
+        assert_eq!(
+            describe(90.0, Some(1000)),
+            Cell::new("░░░░░░░░░░    ? reset", Style::Dim)
+        );
+        assert_eq!(
+            describe(53.0, Some(1000 + 6780)),
+            Cell(vec![
+                ("█████░░░░░  53%".into(), Style::Yellow),
+                (" ↻ 1h 53m".into(), Style::Dim),
+            ])
+        );
+    }
+
+    #[test]
+    fn fuller_limits_stand_out() {
+        for (percent, style) in [
+            (49.0, Style::Green),
+            (50.0, Style::Yellow),
+            (69.0, Style::Yellow),
+            (70.0, Style::Orange),
+            (89.0, Style::Orange),
+            (90.0, Style::Red),
+            (99.0, Style::Red),
+            (100.0, Style::Purple),
+        ] {
+            let limit = Limit {
+                percent,
+                resets_at: None,
+            };
+            assert_eq!(describe(Some(&limit), 0).0[0].1, style, "{percent}");
+        }
+    }
+
+    #[test]
+    fn bars_are_never_empty_or_full_by_rounding() {
+        for (percent, full) in [
+            (0.0, 0),
+            (1.0, 1),
+            (53.0, 5),
+            (99.0, 9),
+            (100.0, 10),
+            (120.0, 10),
+        ] {
+            assert_eq!(bar(percent).matches('█').count(), full, "{percent}");
+            assert_eq!(bar(percent).chars().count(), 10, "{percent}");
+        }
     }
 
     #[test]

@@ -1112,10 +1112,10 @@ fn list_usage_shows_live_numbers_for_every_login() {
     let text = stdout(&out);
     let live = line_with(&text, "personal@example.com");
     assert!(live.starts_with("* personal"), "{text}");
-    assert!(live.contains("2%, resets in") && live.contains("46%, resets in"));
-    assert!(live.ends_with("  current"), "{text}");
+    assert!(live.contains("█░░░░░░░░░   2%") && live.contains("████░░░░░░  46%"));
+    assert!(live.ends_with("  ✓ current"), "{text}");
     let work = line_with(&text, "work@example.com");
-    assert!(work.contains("100%, resets in") && work.contains("14%, resets in"));
+    assert!(work.contains("██████████ 100%") && work.contains("█░░░░░░░░░  14%"));
     assert_eq!(stderr(&out), "");
     assert!(
         !curl.log().contains("oauth/token"),
@@ -1136,7 +1136,7 @@ fn list_usage_renews_and_saves_an_expired_saved_login() {
 
     assert_ok(&out);
     let text = stdout(&out);
-    assert!(line_with(&text, "work@").contains("100%, resets in"));
+    assert!(line_with(&text, "work@").contains("100%"));
     let path = env.store().join("sessions/work/.credentials.json");
     let saved = json(&path);
     assert_eq!(saved["claudeAiOauth"]["accessToken"], "fresh");
@@ -1187,7 +1187,7 @@ fn a_failed_renewal_keeps_the_login_and_shows_cached_numbers() {
         assert_ok(&out);
         let text = stdout(&out);
         let work = line_with(&text, "work@");
-        assert!(work.contains("92%") && work.ends_with("ago"), "{text}");
+        assert!(work.contains("92%") && work.ends_with(" old"), "{text}");
         assert!(stderr(&out).contains("work"), "{}", stderr(&out));
         assert_eq!(read(&path), before);
     }
@@ -1203,14 +1203,14 @@ fn failed_status(env: &Env, curl: &FakeCurl) -> String {
     assert_eq!(read(&path), before);
     let text = stdout(&out);
     let work = line_with(&text, "work@");
-    assert!(work.contains("92%, resets in"), "cached limits: {text}");
+    assert!(work.contains("92%"), "cached limits: {text}");
     let (status, age) = work
         .rsplit("  ")
         .next()
         .unwrap()
-        .split_once(", limits from ")
+        .split_once(" · ")
         .unwrap_or_else(|| panic!("no age in {text}"));
-    assert!(age.ends_with(" ago"), "{text}");
+    assert!(age.ends_with(" old"), "{text}");
     status.to_string()
 }
 
@@ -1223,7 +1223,7 @@ fn a_refused_renewal_means_logged_out() {
         let env = two_accounts(1000);
         let curl = FakeCurl::new(&env);
         curl.renewal_status(400, reply);
-        assert_eq!(failed_status(&env, &curl), "logged out");
+        assert_eq!(failed_status(&env, &curl), "✗ logged out");
     }
 }
 
@@ -1232,14 +1232,14 @@ fn a_revoked_access_token_is_checked_by_renewing() {
     let env = two_accounts(FAR_FUTURE);
     let curl = FakeCurl::new(&env);
     curl.renewal_status(400, r#"{"error":"invalid_grant"}"#);
-    assert_eq!(failed_status(&env, &curl), "logged out");
+    assert_eq!(failed_status(&env, &curl), "✗ logged out");
 
     curl.renewal(r#"{"access_token":"fresh","refresh_token":"r2","expires_in":28800}"#);
     curl.usage("fresh", 0, 14);
     let text = stdout(&curl.list_usage(&env));
     let work = line_with(&text, "work@");
     assert!(
-        work.contains("14%") && work.ends_with("  current"),
+        work.contains("14%") && work.ends_with("  ✓ current"),
         "{text}"
     );
 }
@@ -1249,12 +1249,12 @@ fn being_unable_to_check_is_not_logged_out() {
     let env = two_accounts(1000);
     let curl = FakeCurl::new(&env);
     curl.renewal_status(429, r#"{"error":{"type":"rate_limit_error"}}"#);
-    assert_eq!(failed_status(&env, &curl), "can't check: too many requests");
+    assert_eq!(failed_status(&env, &curl), "? too many requests");
     // A request the server does not understand says nothing about the login.
     curl.renewal_status(400, r#"{"error":"invalid_request"}"#);
-    assert_eq!(failed_status(&env, &curl), "can't check: error");
+    assert_eq!(failed_status(&env, &curl), "? error");
     curl.offline();
-    assert_eq!(failed_status(&env, &curl), "can't check: offline");
+    assert_eq!(failed_status(&env, &curl), "? offline");
 }
 
 #[test]
@@ -1262,7 +1262,7 @@ fn a_session_without_a_login_is_logged_out() {
     let env = two_accounts(1000);
     fs::remove_file(env.store().join("sessions/work/.credentials.json")).unwrap();
     let curl = FakeCurl::new(&env);
-    assert_eq!(failed_status(&env, &curl), "logged out");
+    assert_eq!(failed_status(&env, &curl), "✗ logged out");
     assert!(!curl.log().contains("oauth/token"));
 }
 
@@ -1271,7 +1271,7 @@ fn the_live_logins_problems_are_shown() {
     let env = two_accounts(FAR_FUTURE);
     let curl = FakeCurl::new(&env);
     let text = stdout(&curl.list_usage(&env));
-    assert!(line_with(&text, "personal@").ends_with("  login rejected"));
+    assert!(line_with(&text, "personal@").ends_with("  ! login rejected"));
 
     fs::write(
         env.credentials(),
@@ -1279,7 +1279,7 @@ fn the_live_logins_problems_are_shown() {
     )
     .unwrap();
     let text = stdout(&curl.list_usage(&env));
-    assert!(line_with(&text, "personal@").ends_with("  login expired"));
+    assert!(line_with(&text, "personal@").ends_with("  ! login expired"));
 }
 
 #[test]
@@ -1317,6 +1317,14 @@ fn list_usage_asks_nothing_for_api_key_sessions() {
     assert_eq!(cells, ["*", "ds", "DeepSeek", "-", "-", "-"]);
     assert!(line_with(&text, "personal@").contains("46%"));
     assert_eq!(curl.log().matches("api/oauth/usage").count(), 1);
+}
+
+#[test]
+fn list_usage_has_no_colours_outside_a_terminal() {
+    let env = two_accounts(1000);
+    let out = FakeCurl::new(&env).list_usage(&env);
+    assert_ok(&out);
+    assert!(!stdout(&out).contains('\x1b'), "{}", stdout(&out));
 }
 
 #[test]

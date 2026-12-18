@@ -118,17 +118,23 @@ live session first.
 `list --usage` asks Anthropic with each session's own login, through `curl`.
 Logins of sessions you are not using expire after a few hours, so it renews
 and saves those first; the live one it leaves to Claude Code. API-key and
-self-hosted sessions show `-`. The status column says what it found:
+self-hosted sessions show `-`.
+
+Each limit shows how much is used (green, yellow from 50%, orange
+from 70%, red from 90%, purple when used up) and, after `↻`, the time until it
+resets. The status says what it found:
 
 | Status | Meaning |
 |---|---|
-| `current` | The limits are Anthropic's current numbers. |
-| `logged out` | There is no login, or Anthropic refused to renew it: log in again. |
-| `login expired`, `login rejected` | The login in use needs renewing; Claude Code does that when you next use it. |
-| `can't check: ...` | Offline, too many requests, or another error. The login may be fine. |
+| `✓ current` | The limits are Anthropic's current numbers. |
+| `✗ logged out` | There is no login, or Anthropic refused to renew it: log in again. |
+| `! login expired`, `! login rejected` | The login in use needs renewing; Claude Code does that when you next use it. |
+| `? offline`, `? too many requests`, `? error` | It could not check. The login may be fine. |
 
-In every case but `current`, the limits are the last ones Claude Code saw on
-this machine, and the status says how old they are.
+In every case but `✓ current`, the limits are the last ones Claude Code saw on
+this machine, and the status says how old they are. `? reset` is a limit that
+has started again since then. Colours show only in a terminal; set `NO_COLOR`
+to turn them off.
 
 ## Bring your own key
 

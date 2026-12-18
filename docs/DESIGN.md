@@ -193,7 +193,10 @@ holds that one in memory and renews it itself. Plain `list` stays offline.
 `logged out` is shown only when certain: no login, a refresh token past its
 expiry, or a renewal refused with `invalid_grant`. A saved login whose access
 token is rejected (401) is renewed to find out. Anything else, such as no
-connection, a 429 or another error, is `can't check`.
+connection, a 429 or another error, is shown with a `?`.
+
+`src/table.rs` aligns the columns and colours them, only on a terminal and
+without `NO_COLOR`.
 
 ## Safety check
 

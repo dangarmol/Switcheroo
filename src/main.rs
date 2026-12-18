@@ -9,6 +9,7 @@ mod paths;
 mod providers;
 mod selfhosted;
 mod store;
+mod table;
 mod usage;
 
 use std::process::ExitCode;
