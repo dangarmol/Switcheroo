@@ -14,8 +14,11 @@ targets=(x86_64-unknown-linux-musl aarch64-apple-darwin)
 cd "$(dirname "$0")/.."
 
 # Zig goes under CARGO_HOME, so CI caches it with the rest of the toolchain.
+# Caches can be torn or from another architecture, so trust them only after
+# the binary runs: redownload when it does not.
 zig_dir=${CARGO_HOME:-$HOME/.cargo}/zig-$zig_version
-if [ ! -x "$zig_dir/zig" ]; then
+if ! "$zig_dir/zig" version >/dev/null 2>&1; then
+    rm -rf "$zig_dir"
     arch=$(uname -m)
     case $arch in
     x86_64) sha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
@@ -32,7 +35,11 @@ if [ ! -x "$zig_dir/zig" ]; then
 fi
 export PATH="$zig_dir:$PATH"
 
+# A cached cargo-zigbuild that does not run or has another version must not
+# stay in the way: remove it, then install fresh.
+zigbuild_bin=${CARGO_HOME:-$HOME/.cargo}/bin/cargo-zigbuild
 if [ "$(cargo zigbuild --version 2>/dev/null)" != "cargo-zigbuild $zigbuild_version" ]; then
+    rm -f "$zigbuild_bin"
     cargo install --locked cargo-zigbuild --version "$zigbuild_version"
 fi
 rustup target add "${targets[@]}"
