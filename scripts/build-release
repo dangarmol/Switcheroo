@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds the release binaries into dist/, with a SHA256SUMS file:
+#   switcheroo-x86_64-unknown-linux-musl   static, runs on any Linux distro
+#   switcheroo-aarch64-apple-darwin        macOS on Apple silicon
+# Zig links both, so any Linux host (CI, or the dev container) builds them all.
+#
+# Usage: scripts/build-release   (locally: scripts/dev scripts/build-release)
+set -euo pipefail
+
+zig_version=0.17.1
+zigbuild_version=0.25.0
+targets=(x86_64-unknown-linux-musl aarch64-apple-darwin)
+
+cd "$(dirname "$0")/.."
+
+# Zig goes under CARGO_HOME, so CI caches it with the rest of the toolchain.
+zig_dir=${CARGO_HOME:-$HOME/.cargo}/zig-$zig_version
+if [ ! -x "$zig_dir/zig" ]; then
+    arch=$(uname -m)
+    case $arch in
+    x86_64) sha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+    aarch64) sha=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+    *) echo "no zig for $arch" >&2 && exit 1 ;;
+    esac
+    tarball=$(mktemp)
+    curl --proto '=https' -sSfL -o "$tarball" \
+        "https://ziglang.org/download/$zig_version/zig-$arch-linux-$zig_version.tar.xz"
+    echo "$sha  $tarball" | sha256sum --check --quiet
+    mkdir -p "$zig_dir"
+    tar -xJf "$tarball" --strip-components=1 -C "$zig_dir"
+    rm "$tarball"
+fi
+export PATH="$zig_dir:$PATH"
+
+if [ "$(cargo zigbuild --version 2>/dev/null)" != "cargo-zigbuild $zigbuild_version" ]; then
+    cargo install --locked cargo-zigbuild --version "$zigbuild_version"
+fi
+rustup target add "${targets[@]}"
+
+rm -rf dist
+mkdir dist
+for target in "${targets[@]}"; do
+    # The oldest macOS that rustc supports, rather than zig's newer default.
+    MACOSX_DEPLOYMENT_TARGET=11.0 cargo zigbuild --locked --release --target "$target"
+    cp "target/$target/release/switcheroo" "dist/switcheroo-$target"
+done
+(cd dist && sha256sum switcheroo-* >SHA256SUMS)

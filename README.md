@@ -102,8 +102,30 @@ system prompt and tools alone fill much of a 32k context.
 
 ## Install
 
-The repository is private, so install over SSH, with the same key you use
-for `git clone`:
+### Prebuilt binary
+
+The [latest release](https://github.com/dangarmol/Switcheroo/-/releases/permalink/latest)
+has binaries for Linux on x86_64 (static, so any distribution) and macOS on
+Apple silicon; no Rust needed. The repository is private, so download with
+[`glab`](https://gitlab.com/gitlab-org/cli), logged in to github.com:
+
+```sh
+binary=switcheroo-x86_64-unknown-linux-musl   # macOS: switcheroo-aarch64-apple-darwin
+glab release download -R github.com/dangarmol/Switcheroo \
+    --asset-name "$binary" --asset-name SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS  # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS
+install -m 755 "$binary" ~/.local/bin/switcheroo
+```
+
+Run the same commands again to update. Only the latest release keeps its
+binaries: for an older version, build it from source with `--tag v<version>`
+below. On macOS, a binary downloaded with a browser instead is quarantined:
+clear that with `xattr -d com.apple.quarantine switcheroo-aarch64-apple-darwin`.
+
+### From source
+
+With a Rust toolchain, install over SSH, with the same key you use for
+`git clone`:
 
 ```sh
 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --locked \
@@ -131,5 +153,10 @@ in it:
 scripts/dev cargo test
 scripts/dev cargo clippy --all-targets -- -D warnings
 scripts/dev tests/shell-completion.sh target/debug/switcheroo   # Tab in bash, zsh, fish
+scripts/dev scripts/build-release   # release binaries in dist/
 scripts/dev bash         # a shell in the container
 ```
+
+A release is a version tag: pushing `v1.2.3` runs the pipeline, which builds
+the binaries, checks the Linux one on clean distro images, and publishes the
+release. New tags must bump the version in `Cargo.toml` to match.

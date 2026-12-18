@@ -2,3 +2,4 @@
 /.agents/scratchpad/
 /.cargo/
 /.rustup/
+/dist/

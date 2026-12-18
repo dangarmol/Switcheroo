@@ -1,0 +1,44 @@
+#!/bin/sh
+# Publishes dist/ as the GitLab release of the tag being built: uploads the
+# files to the package registry and links them from the release. Only the
+# newest release keeps binaries, so this then deletes those of older releases
+# (and their links); older versions build from source with `cargo install`.
+#
+# CI only (the release job), with curl and jq: it uses the job's CI_* variables.
+set -eu
+
+version=${CI_COMMIT_TAG#v}
+api="$CI_API_V4_URL/projects/$CI_PROJECT_ID"
+package="$api/packages/generic/switcheroo/$version"
+auth="JOB-TOKEN: $CI_JOB_TOKEN"
+
+links='[]'
+for file in dist/*; do
+    name=$(basename "$file")
+    curl -sSf --header "$auth" --upload-file "$file" "$package/$name" >/dev/null
+    links=$(echo "$links" | jq --arg name "$name" --arg url "$package/$name" \
+        '. + [{name: $name, url: $url, direct_asset_path: "/\($name)", link_type: "package"}]')
+done
+
+jq -n --arg tag "$CI_COMMIT_TAG" --argjson links "$links" --arg readme "$CI_PROJECT_URL#install" '{
+    tag_name: $tag,
+    name: $tag,
+    description: "Prebuilt binaries for Linux x86_64 and macOS on Apple silicon: see [Install](\($readme)).",
+    assets: {links: $links}
+}' | curl -sSf --header "$auth" --header "Content-Type: application/json" --data @- "$api/releases" >/dev/null
+echo "Released $CI_COMMIT_TAG"
+
+# `package_name` matches by prefix, hence the exact check on the name.
+curl -sSf --header "$auth" "$api/packages?package_type=generic&package_name=switcheroo&per_page=100" |
+    jq -r --arg version "$version" '.[] | select(.name == "switcheroo" and .version != $version) | "\(.id) \(.version)"' |
+    while read -r id old; do
+        curl -sSf --header "$auth" --request DELETE "$api/packages/$id" >/dev/null
+        echo "Deleted the binaries of $old"
+    done
+
+curl -sSf --header "$auth" "$api/releases?per_page=100" |
+    jq -r --arg tag "$CI_COMMIT_TAG" '.[] | select(.tag_name != $tag) | .tag_name as $old | .assets.links[] | "\($old) \(.id)"' |
+    while read -r old id; do
+        curl -sSf --header "$auth" --request DELETE "$api/releases/$old/assets/links/$id" >/dev/null
+        echo "Removed a binary link from $old"
+    done

@@ -1,4 +1,5 @@
-# Checks for every merge request and for main.
+# Checks for every merge request and for main; a version tag (v1.2.3) also
+# publishes a release with prebuilt binaries.
 # Scanner settings: https://docs.gitlab.com/user/application_security/sast/
 # and https://docs.gitlab.com/user/application_security/secret_detection/pipeline/
 
@@ -14,6 +15,8 @@ stages:
   - lint
   - test
   - build
+  - verify
+  - release
 
 include:
   - template: Jobs/SAST.gitlab-ci.yml
@@ -44,6 +47,7 @@ variables:
       files: [Cargo.lock]
     paths:
       - .cargo/bin/
+      - .cargo/zig-*/
       - .cargo/registry/
       - .rustup/
       - target/
@@ -113,9 +117,34 @@ build:
   extends: .rust
   stage: build
   script:
-    - cargo build --locked --release
-    - ./target/release/switcheroo --version
+    - scripts/build-release
   artifacts:
     paths:
-      - target/release/switcheroo
+      - dist/
     expire_in: 1 week
+
+# The Linux binary on clean images, without Rust. The macOS one needs a Mac:
+# run tests/release-smoke.sh on it by hand.
+smoke-linux:
+  stage: verify
+  needs: [build]
+  parallel:
+    matrix:
+      - IMAGE: [alpine:3.21, debian:bookworm-slim]
+  image:
+    name: $IMAGE
+    docker:
+      platform: linux/amd64
+  script:
+    # On a tag, the binary must report the tag's version.
+    - version=${CI_COMMIT_TAG:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)}
+    - tests/release-smoke.sh dist/switcheroo-x86_64-unknown-linux-musl "${version#v}"
+
+release:
+  stage: release
+  image: alpine:3.21
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  script:
+    - apk add --no-cache curl jq >/dev/null
+    - scripts/publish-release
