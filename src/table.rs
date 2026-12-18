@@ -27,7 +27,7 @@ impl Style {
             // magenta is pink in many themes.
             Style::Orange => "38;5;208",
             Style::Red => "31",
-            Style::Purple => "38;5;93",
+            Style::Purple => "38;5;54",
         }
     }
 }
