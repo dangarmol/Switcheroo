@@ -78,6 +78,15 @@ test:
     - chown -R tester "$CI_PROJECT_DIR"
     - su tester -c "env PATH=$PATH CARGO_HOME=$CARGO_HOME RUSTUP_HOME=$RUSTUP_HOME cargo test --locked --all-targets"
 
+shell-completion:
+  extends: .rust
+  stage: test
+  script:
+    # Tab completion in real bash, zsh and fish, set up as the README says.
+    - apt-get install -y -qq --no-install-recommends zsh fish >/dev/null
+    - cargo build --locked
+    - tests/shell-completion.sh target/debug/switcheroo
+
 coverage:
   extends: .rust
   stage: test

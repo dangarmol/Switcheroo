@@ -1,7 +1,7 @@
 FROM ubuntu:24.04
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates curl fish git zsh \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root, so file-permission tests behave as they do for a real user.
