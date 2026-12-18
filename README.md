@@ -7,6 +7,88 @@ Keychain; the first switch asks whether `security` may read it.
 
 > Status: in development. See [docs/DESIGN.md](docs/DESIGN.md).
 
+## Install
+
+### Prebuilt binary
+
+The [latest release](https://github.com/dangarmol/Switcheroo/-/releases/permalink/latest)
+has binaries for Linux on x86_64 (static, so any distribution) and macOS on
+Apple silicon; no Rust needed. The repository is private, so download with
+[`glab`](https://gitlab.com/gitlab-org/cli), logged in to github.com:
+
+```sh
+binary=switcheroo-x86_64-unknown-linux-musl   # macOS: switcheroo-aarch64-apple-darwin
+glab release download -R github.com/dangarmol/Switcheroo \
+    --asset-name "$binary" --asset-name SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS  # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS
+mkdir -p ~/.local/bin
+install -m 755 "$binary" ~/.local/bin/switcheroo
+```
+
+These are bash and zsh commands; in fish, set the variable with
+`set binary switcheroo-x86_64-unknown-linux-musl` and leave the rest as it is.
+
+Make sure `~/.local/bin` is on your `PATH`, then run `switcheroo --version` to
+check the install. To update later, run the same commands again.
+
+Only the latest release keeps its binaries, so for an older version, build it
+from source with `--tag v<version>` as below. On macOS, a binary downloaded
+with a browser instead of `glab` is quarantined; clear that with
+`xattr -d com.apple.quarantine switcheroo-aarch64-apple-darwin`.
+
+### From source
+
+With a Rust toolchain, install over SSH, with the same key you use for
+`git clone`:
+
+```sh
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --locked \
+    --git https://github.com/dangarmol/Switcheroo.git
+```
+
+`CARGO_NET_GIT_FETCH_WITH_CLI` makes Cargo fetch with the `git` command, which
+reads `~/.ssh/config` and your key files; Cargo's built-in git only asks the
+SSH agent. To make it permanent, add this to `~/.cargo/config.toml`:
+
+```toml
+[net]
+git-fetch-with-cli = true
+```
+
+Run the same command again to update.
+
+### Shell completion
+
+Optional, but worth the minute: Tab then completes commands, options, provider
+ids and your session names. Set it up once for your shell and open a new shell
+afterwards.
+
+In bash, add this to `~/.bashrc`:
+
+```sh
+source <(COMPLETE=bash switcheroo)
+```
+
+In zsh, add this to `~/.zshrc`, after `compinit`. Frameworks like oh-my-zsh run
+`compinit` for you; without one, add its line too:
+
+```sh
+autoload -Uz compinit && compinit
+source <(COMPLETE=zsh switcheroo)
+```
+
+In fish, run this once; it writes a file, so there is nothing to add to your
+config:
+
+```sh
+mkdir -p ~/.config/fish/completions
+COMPLETE=fish switcheroo > ~/.config/fish/completions/switcheroo.fish
+```
+
+None of these needs updating later: the shell asks `switcheroo` itself on each
+Tab, so new sessions complete right away. In zsh, a missing `compinit` shows up
+as `command not found: compdef` when the shell starts.
+
 ## Usage
 
 ```sh
@@ -29,28 +111,6 @@ Each session is a full copy of Claude Code's files (`~/.claude.json`,
 `~/.claude/.credentials.json`, `~/.claude/settings.json`), so each one keeps
 its own login, settings and project history. `new` and `load` always save the
 live session first.
-
-## Shell completion
-
-Tab completes commands, options, provider ids and your session names. Set it
-up once for your shell, then open a new shell:
-
-```sh
-# bash: add to ~/.bashrc
-source <(COMPLETE=bash switcheroo)
-
-# zsh: add to ~/.zshrc, after compinit. Frameworks like oh-my-zsh run
-# compinit for you; otherwise add its line too.
-autoload -Uz compinit && compinit
-source <(COMPLETE=zsh switcheroo)
-
-# fish: run once
-COMPLETE=fish switcheroo > ~/.config/fish/completions/switcheroo.fish
-```
-
-None of these needs updating later: the shell asks `switcheroo` itself on
-each Tab, so new sessions complete right away. In zsh, a missing compinit
-shows as `command not found: compdef` when the shell starts.
 
 ## Bring your own key
 
@@ -99,49 +159,6 @@ Switcheroo talks to the server with `curl`. On the server, use a recent
 llama.cpp build (the Messages API arrived in early 2026), a model that can
 call tools, and a large context (`--ctx-size 65536` or more): Claude Code's
 system prompt and tools alone fill much of a 32k context.
-
-## Install
-
-### Prebuilt binary
-
-The [latest release](https://github.com/dangarmol/Switcheroo/-/releases/permalink/latest)
-has binaries for Linux on x86_64 (static, so any distribution) and macOS on
-Apple silicon; no Rust needed. The repository is private, so download with
-[`glab`](https://gitlab.com/gitlab-org/cli), logged in to github.com:
-
-```sh
-binary=switcheroo-x86_64-unknown-linux-musl   # macOS: switcheroo-aarch64-apple-darwin
-glab release download -R github.com/dangarmol/Switcheroo \
-    --asset-name "$binary" --asset-name SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS  # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS
-install -m 755 "$binary" ~/.local/bin/switcheroo
-```
-
-Run the same commands again to update. Only the latest release keeps its
-binaries: for an older version, build it from source with `--tag v<version>`
-below. On macOS, a binary downloaded with a browser instead is quarantined:
-clear that with `xattr -d com.apple.quarantine switcheroo-aarch64-apple-darwin`.
-
-### From source
-
-With a Rust toolchain, install over SSH, with the same key you use for
-`git clone`:
-
-```sh
-CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --locked \
-    --git https://github.com/dangarmol/Switcheroo.git
-```
-
-`CARGO_NET_GIT_FETCH_WITH_CLI` makes Cargo fetch with the `git` command, which
-reads `~/.ssh/config` and your key files; Cargo's built-in git only asks the
-SSH agent. To make it permanent, add this to `~/.cargo/config.toml`:
-
-```toml
-[net]
-git-fetch-with-cli = true
-```
-
-Run the same command again to update.
 
 ## Development
 
