@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, IsTerminal};
 use std::process::Command as Process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cli::Command;
 use crate::edits;
@@ -11,6 +12,9 @@ use crate::paths::Paths;
 use crate::providers::{PROVIDERS, Provider};
 use crate::selfhosted;
 use crate::store::{Store, validate_name};
+use crate::usage::{self, Limit, Login, Problem, Usage};
+
+const CREDENTIALS: &str = ".credentials.json";
 
 const RELOAD: &str = "Reload the VSCodium/Coder window (\"Developer: Reload Window\") \
                       and restart any running `claude` sessions.";
@@ -34,7 +38,7 @@ pub fn run(command: Command, paths: &Paths) -> Result<(), String> {
             new(&store, paths, &name, backend, model.as_deref(), force)
         }
         Command::Load { name, force } => load(&store, paths, &name, force),
-        Command::List => list(&store, paths),
+        Command::List { usage } => list(&store, paths, usage),
         Command::Current => {
             println!("{}", store.active()?);
             Ok(())
@@ -261,13 +265,21 @@ fn check_account(store: &Store, paths: &Paths, active: &str, force: bool) -> Res
     }
 }
 
-fn list(store: &Store, paths: &Paths) -> Result<(), String> {
-    let active = store.active()?;
-    let names = store.list()?;
-    let width = names.iter().map(String::len).max().unwrap_or(0);
-    for name in names {
+/// What `list` shows of a session.
+struct Listed {
+    name: String,
+    live: bool,
+    /// The account, provider or self-hosted model.
+    label: String,
+    /// Whether it uses a claude.ai login rather than an API key.
+    claude_login: bool,
+    claude_json: Option<Vec<u8>>,
+}
+
+impl Listed {
+    fn read(store: &Store, paths: &Paths, name: String, live: bool) -> Result<Listed, String> {
         // The live session's saved copy may be stale: describe the live files.
-        let (claude_json, settings) = if name == active {
+        let (claude_json, settings) = if live {
             (
                 read_optional(&paths.claude_json)?,
                 read_optional(&paths.settings)?,
@@ -279,17 +291,142 @@ fn list(store: &Store, paths: &Paths) -> Result<(), String> {
             )
         };
         let settings = settings.as_deref();
-        let label = match settings.and_then(edits::provider_of) {
-            Some(provider) => provider.name.to_string(),
-            None => settings
-                .and_then(edits::selfhosted_of)
-                .or_else(|| claude_json.as_deref().and_then(edits::account_email))
-                .unwrap_or_else(|| "not logged in".into()),
-        };
-        let marker = if name == active { '*' } else { ' ' };
-        println!("{marker} {name:<width$}  {label}");
+        let backend = settings
+            .and_then(edits::provider_of)
+            .map(|provider| provider.name.to_string())
+            .or_else(|| settings.and_then(edits::selfhosted_of));
+        let claude_login = backend.is_none();
+        let label = backend
+            .or_else(|| claude_json.as_deref().and_then(edits::account_email))
+            .unwrap_or_else(|| "not logged in".into());
+        Ok(Listed {
+            name,
+            live,
+            label,
+            claude_login,
+            claude_json,
+        })
+    }
+
+    fn marker(&self) -> char {
+        if self.live { '*' } else { ' ' }
+    }
+}
+
+fn list(store: &Store, paths: &Paths, usage: bool) -> Result<(), String> {
+    let active = store.active()?;
+    let sessions = store
+        .list()?
+        .into_iter()
+        .map(|name| {
+            let live = name == active;
+            Listed::read(store, paths, name, live)
+        })
+        .collect::<Result<Vec<Listed>, String>>()?;
+    if usage {
+        return list_usage(store, paths, &sessions);
+    }
+    let width = sessions.iter().map(|s| s.name.len()).max().unwrap_or(0);
+    for session in &sessions {
+        println!(
+            "{} {:<width$}  {}",
+            session.marker(),
+            session.name,
+            session.label
+        );
     }
     Ok(())
+}
+
+fn list_usage(store: &Store, paths: &Paths, sessions: &[Listed]) -> Result<(), String> {
+    let mut rows =
+        vec![["  NAME", "ACCOUNT", "SESSION (5H)", "WEEKLY", "STATUS"].map(String::from)];
+    let mut warnings = Vec::new();
+    for session in sessions {
+        let (usage, status) = if !session.claude_login {
+            (None, "-".into())
+        } else {
+            match current_usage(store, paths, session) {
+                Ok(usage) => (Some(usage), "current".into()),
+                Err(problem) => {
+                    if let Problem::Failed(err) = &problem {
+                        warnings.push(format!("{}: {err}", session.name));
+                    }
+                    cached_usage(session, problem.status())
+                }
+            }
+        };
+        let limit = |limit: fn(&Usage) -> Option<&Limit>| {
+            usage::describe(usage.as_ref().and_then(limit), now_ms())
+        };
+        rows.push([
+            format!("{} {}", session.marker(), session.name),
+            session.label.clone(),
+            limit(|usage| usage.session.as_ref()),
+            limit(|usage| usage.weekly.as_ref()),
+            status,
+        ]);
+    }
+
+    let width = |column: usize| rows.iter().map(|row| row[column].len()).max().unwrap_or(0);
+    let [w0, w1, w2, w3] = [0, 1, 2, 3].map(width);
+    for [name, label, five_hour, weekly, status] in &rows {
+        println!("{name:<w0$}  {label:<w1$}  {five_hour:<w2$}  {weekly:<w3$}  {status}");
+    }
+    for warning in warnings {
+        eprintln!("switcheroo: {warning}");
+    }
+    Ok(())
+}
+
+/// The last limits Claude Code saw, if any, with their age added to `status`.
+fn cached_usage(session: &Listed, status: &str) -> (Option<Usage>, String) {
+    match session.claude_json.as_deref().and_then(usage::cached) {
+        Some((usage, fetched_at)) => {
+            let age = usage::duration(now_ms().saturating_sub(fetched_at) / 1000);
+            (Some(usage), format!("{status}, limits from {age} ago"))
+        }
+        None => (None, status.to_string()),
+    }
+}
+
+/// Asks Anthropic for the limits of a session's claude.ai login. A saved login
+/// that no longer works is renewed, and saved, first.
+fn current_usage(store: &Store, paths: &Paths, session: &Listed) -> Result<Usage, Problem> {
+    let live = paths.credentials.read()?;
+    let live = live.as_deref().and_then(Login::parse);
+    if session.live {
+        // Claude Code keeps the live login in memory and renews it itself;
+        // renewing it here could log it out.
+        return live.ok_or(Problem::LoggedOut)?.usage(now_ms());
+    }
+
+    let saved = store.file(&session.name, CREDENTIALS)?;
+    let saved = saved
+        .as_deref()
+        .and_then(Login::parse)
+        .ok_or(Problem::LoggedOut)?;
+    let in_use = live.is_some_and(|live| live.same_login(&saved));
+    match saved.usage(now_ms()) {
+        Err(Problem::Expired | Problem::Rejected) if !in_use => {
+            let renewed = saved.renew(now_ms())?;
+            store
+                .write_file(&session.name, CREDENTIALS, &renewed.to_bytes())
+                .map_err(|err| {
+                    format!(
+                        "renewed the login but could not save it, so it may need a new one: {err}"
+                    )
+                })?;
+            renewed.usage(now_ms())
+        }
+        result => result,
+    }
+}
+
+/// Unix time in milliseconds.
+fn now_ms() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as u64)
 }
 
 fn remove(store: &Store, name: &str) -> Result<(), String> {

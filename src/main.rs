@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod curl;
 mod edits;
 mod fsutil;
 mod keychain;
@@ -8,6 +9,7 @@ mod paths;
 mod providers;
 mod selfhosted;
 mod store;
+mod usage;
 
 use std::process::ExitCode;
 

@@ -64,7 +64,12 @@ pub enum Command {
         force: bool,
     },
     /// List sessions, the live one marked with *
-    List,
+    List {
+        /// Also show each claude.ai login's session (5-hour) and weekly limits,
+        /// asking Anthropic; renews saved logins that have expired
+        #[arg(long)]
+        usage: bool,
+    },
     /// Print the live session
     Current,
     /// Delete a session that is not live
@@ -131,7 +136,11 @@ mod tests {
                 force: true
             }
         );
-        assert_eq!(parse_str("list").unwrap(), Command::List);
+        assert_eq!(parse_str("list").unwrap(), Command::List { usage: false });
+        assert_eq!(
+            parse_str("list --usage").unwrap(),
+            Command::List { usage: true }
+        );
         assert_eq!(parse_str("current").unwrap(), Command::Current);
         assert_eq!(
             parse_str("remove a").unwrap(),

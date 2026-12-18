@@ -982,3 +982,356 @@ fn a_server_error_is_reported() {
     assert_fails(&out);
     assert!(stderr(&out).contains("404"), "{}", stderr(&out));
 }
+
+// --- list --usage ----------------------------------------------------------
+
+/// A `curl` that never touches the network: it logs each request and answers
+/// with the files in its directory (the body, then the HTTP status on the last
+/// line), or with a 401 when there is none.
+struct FakeCurl {
+    dir: PathBuf,
+}
+
+impl FakeCurl {
+    fn new(env: &Env) -> Self {
+        let dir = env.dir.path().join("curl");
+        fs::create_dir_all(&dir).unwrap();
+        let script = r#"#!/bin/sh
+dir=${0%/*}
+config=$(cat)
+for url; do :; done
+printf '%s\n%s\n' "$*" "$config" >> "$dir/log"
+case $url in
+*/usage) reply=usage-$(printf '%s\n' "$config" | sed -n 's/.*Bearer \([^"]*\)".*/\1/p') ;;
+*) reply=renewal ;;
+esac
+if [ -f "$dir/offline" ]; then
+    echo 'curl: (6) Could not resolve host' >&2
+    exit 6
+fi
+if [ -f "$dir/$reply" ]; then cat "$dir/$reply"; else printf '{}\n401'; fi
+"#;
+        let path = dir.join("curl");
+        // Written by a child process: were it open for writing here while
+        // another test thread forks, running it could fail with ETXTBSY.
+        let status = Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$2" && chmod 755 "$2""#, "sh"])
+            .args([Path::new(script), &path])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        FakeCurl { dir }
+    }
+
+    /// Answers usage requests made with `token`.
+    fn usage(&self, token: &str, session: u32, weekly: u32) {
+        fs::write(
+            self.dir.join(format!("usage-{token}")),
+            format!("{}\n200", usage_json(session, weekly)),
+        )
+        .unwrap();
+    }
+
+    fn renewal(&self, reply: &str) {
+        self.renewal_status(200, reply);
+    }
+
+    fn renewal_status(&self, status: u16, reply: &str) {
+        fs::write(self.dir.join("renewal"), format!("{reply}\n{status}")).unwrap();
+    }
+
+    fn offline(&self) {
+        fs::write(self.dir.join("offline"), "").unwrap();
+    }
+
+    fn log(&self) -> String {
+        read(&self.dir.join("log")).unwrap_or_default()
+    }
+
+    fn list_usage(&self, env: &Env) -> Output {
+        let path = format!("{}:/usr/bin:/bin", self.dir.display());
+        env.command(&["list", "--usage"])
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+}
+
+fn usage_json(session: u32, weekly: u32) -> String {
+    format!(
+        r#"{{"five_hour":{{"utilization":{session}.0,"resets_at":"2999-01-01T00:00:00+00:00"}},
+"seven_day":{{"utilization":{weekly}.0,"resets_at":"2999-01-01T00:00:00+00:00"}}}}"#
+    )
+}
+
+/// `work` saved with the given expiry and cached usage, `personal` live.
+fn two_accounts(work_expires_at: u64) -> Env {
+    let env = Env::new();
+    env.login("personal", "live");
+    assert_ok(&env.run(&["setup", "personal"]));
+    let work = env.store().join("sessions/work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        work.join(".credentials.json"),
+        format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"old","refreshToken":"refresh-old","expiresAt":{work_expires_at},"subscriptionType":"pro"}},"other":1}}"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        work.join(".claude.json"),
+        format!(
+            r#"{{"oauthAccount":{{"accountUuid":"uuid-work","emailAddress":"work@example.com"}},
+"cachedUsageUtilization":{{"fetchedAtMs":1000,"accountUuid":"uuid-work","utilization":{}}}}}"#,
+            usage_json(31, 92)
+        ),
+    )
+    .unwrap();
+    env
+}
+
+const FAR_FUTURE: u64 = 32_000_000_000_000;
+
+#[track_caller]
+fn line_with<'a>(text: &'a str, needle: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in:\n{text}"))
+}
+
+#[test]
+fn list_usage_shows_live_numbers_for_every_login() {
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    curl.usage("live", 2, 46);
+    curl.usage("old", 100, 14);
+
+    let out = curl.list_usage(&env);
+
+    assert_ok(&out);
+    let text = stdout(&out);
+    let live = line_with(&text, "personal@example.com");
+    assert!(live.starts_with("* personal"), "{text}");
+    assert!(live.contains("2%, resets in") && live.contains("46%, resets in"));
+    assert!(live.ends_with("  current"), "{text}");
+    let work = line_with(&text, "work@example.com");
+    assert!(work.contains("100%, resets in") && work.contains("14%, resets in"));
+    assert_eq!(stderr(&out), "");
+    assert!(
+        !curl.log().contains("oauth/token"),
+        "nothing needed renewal"
+    );
+}
+
+#[test]
+fn list_usage_renews_and_saves_an_expired_saved_login() {
+    let env = two_accounts(1000);
+    let curl = FakeCurl::new(&env);
+    curl.usage("live", 2, 46);
+    curl.usage("fresh", 0, 100);
+    curl.renewal(r#"{"access_token":"fresh","refresh_token":"refresh-fresh","expires_in":28800}"#);
+    let live = env.snapshot();
+
+    let out = curl.list_usage(&env);
+
+    assert_ok(&out);
+    let text = stdout(&out);
+    assert!(line_with(&text, "work@").contains("100%, resets in"));
+    let path = env.store().join("sessions/work/.credentials.json");
+    let saved = json(&path);
+    assert_eq!(saved["claudeAiOauth"]["accessToken"], "fresh");
+    assert_eq!(saved["claudeAiOauth"]["refreshToken"], "refresh-fresh");
+    assert!(saved["claudeAiOauth"]["expiresAt"].as_u64().unwrap() > 1000);
+    assert_eq!(saved["claudeAiOauth"]["subscriptionType"], "pro");
+    assert_eq!(saved["other"], 1);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(env.snapshot(), live, "the live login is untouched");
+}
+
+#[test]
+fn tokens_stay_off_curls_command_line_and_out_of_the_output() {
+    let env = two_accounts(1000);
+    let curl = FakeCurl::new(&env);
+    curl.renewal(r#"{"access_token":"fresh","refresh_token":"refresh-fresh","expires_in":28800}"#);
+
+    let out = curl.list_usage(&env);
+
+    let log = curl.log();
+    let command_lines: Vec<&str> = log.lines().filter(|l| l.starts_with("--silent")).collect();
+    assert_eq!(command_lines.len(), 3, "{log}");
+    let shown = format!(
+        "{}{}{}",
+        command_lines.join("\n"),
+        stdout(&out),
+        stderr(&out)
+    );
+    for token in ["live", "refresh-old", "fresh"] {
+        assert!(!shown.contains(token), "{token} in {shown}");
+    }
+}
+
+#[test]
+fn a_failed_renewal_keeps_the_login_and_shows_cached_numbers() {
+    for reply in [None, Some("not json"), Some(r#"{"error":"invalid_grant"}"#)] {
+        let env = two_accounts(1000);
+        let curl = FakeCurl::new(&env);
+        curl.usage("live", 2, 46);
+        if let Some(reply) = reply {
+            curl.renewal(reply);
+        }
+        let path = env.store().join("sessions/work/.credentials.json");
+        let before = read(&path);
+
+        let out = curl.list_usage(&env);
+
+        assert_ok(&out);
+        let text = stdout(&out);
+        let work = line_with(&text, "work@");
+        assert!(work.contains("92%") && work.ends_with("ago"), "{text}");
+        assert!(stderr(&out).contains("work"), "{}", stderr(&out));
+        assert_eq!(read(&path), before);
+    }
+}
+
+/// The STATUS of the `work` session, whose login must stay as it was.
+#[track_caller]
+fn failed_status(env: &Env, curl: &FakeCurl) -> String {
+    let path = env.store().join("sessions/work/.credentials.json");
+    let before = read(&path);
+    let out = curl.list_usage(env);
+    assert_ok(&out);
+    assert_eq!(read(&path), before);
+    let text = stdout(&out);
+    let work = line_with(&text, "work@");
+    assert!(work.contains("92%, resets in"), "cached limits: {text}");
+    let (status, age) = work
+        .rsplit("  ")
+        .next()
+        .unwrap()
+        .split_once(", limits from ")
+        .unwrap_or_else(|| panic!("no age in {text}"));
+    assert!(age.ends_with(" ago"), "{text}");
+    status.to_string()
+}
+
+#[test]
+fn a_refused_renewal_means_logged_out() {
+    for reply in [
+        r#"{"error":"invalid_grant","error_description":"Refresh token not found"}"#,
+        r#"{"error":{"type":"invalid_grant","message":"Refresh token not found"}}"#,
+    ] {
+        let env = two_accounts(1000);
+        let curl = FakeCurl::new(&env);
+        curl.renewal_status(400, reply);
+        assert_eq!(failed_status(&env, &curl), "logged out");
+    }
+}
+
+#[test]
+fn a_revoked_access_token_is_checked_by_renewing() {
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    curl.renewal_status(400, r#"{"error":"invalid_grant"}"#);
+    assert_eq!(failed_status(&env, &curl), "logged out");
+
+    curl.renewal(r#"{"access_token":"fresh","refresh_token":"r2","expires_in":28800}"#);
+    curl.usage("fresh", 0, 14);
+    let text = stdout(&curl.list_usage(&env));
+    let work = line_with(&text, "work@");
+    assert!(
+        work.contains("14%") && work.ends_with("  current"),
+        "{text}"
+    );
+}
+
+#[test]
+fn being_unable_to_check_is_not_logged_out() {
+    let env = two_accounts(1000);
+    let curl = FakeCurl::new(&env);
+    curl.renewal_status(429, r#"{"error":{"type":"rate_limit_error"}}"#);
+    assert_eq!(failed_status(&env, &curl), "can't check: too many requests");
+    // A request the server does not understand says nothing about the login.
+    curl.renewal_status(400, r#"{"error":"invalid_request"}"#);
+    assert_eq!(failed_status(&env, &curl), "can't check: error");
+    curl.offline();
+    assert_eq!(failed_status(&env, &curl), "can't check: offline");
+}
+
+#[test]
+fn a_session_without_a_login_is_logged_out() {
+    let env = two_accounts(1000);
+    fs::remove_file(env.store().join("sessions/work/.credentials.json")).unwrap();
+    let curl = FakeCurl::new(&env);
+    assert_eq!(failed_status(&env, &curl), "logged out");
+    assert!(!curl.log().contains("oauth/token"));
+}
+
+#[test]
+fn the_live_logins_problems_are_shown() {
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    let text = stdout(&curl.list_usage(&env));
+    assert!(line_with(&text, "personal@").ends_with("  login rejected"));
+
+    fs::write(
+        env.credentials(),
+        r#"{"claudeAiOauth":{"accessToken":"live","refreshToken":"r","expiresAt":1000}}"#,
+    )
+    .unwrap();
+    let text = stdout(&curl.list_usage(&env));
+    assert!(line_with(&text, "personal@").ends_with("  login expired"));
+}
+
+#[test]
+fn list_usage_never_renews_the_live_login() {
+    let env = two_accounts(FAR_FUTURE);
+    let expired = r#"{"claudeAiOauth":{"accessToken":"live","refreshToken":"r","expiresAt":1000}}"#;
+    fs::write(env.credentials(), expired).unwrap();
+    // A saved session holding the very same login must not renew it either.
+    let work = env.store().join("sessions/work/.credentials.json");
+    fs::write(&work, expired).unwrap();
+    let curl = FakeCurl::new(&env);
+    curl.renewal(r#"{"access_token":"fresh","refresh_token":"r2","expires_in":28800}"#);
+
+    assert_ok(&curl.list_usage(&env));
+
+    assert_eq!(curl.log(), "");
+    assert_eq!(read(&env.credentials()).unwrap(), expired);
+    assert_eq!(read(&work).unwrap(), expired);
+}
+
+#[test]
+fn list_usage_asks_nothing_for_api_key_sessions() {
+    let env = Env::new();
+    env.login("personal", "live");
+    assert_ok(&env.run(&["setup", "personal"]));
+    assert_ok(&env.run_with_stdin(&["new", "ds", "--byok=deepseek"], "sk-1\n"));
+    let curl = FakeCurl::new(&env);
+    curl.usage("live", 2, 46);
+
+    let out = curl.list_usage(&env);
+
+    assert_ok(&out);
+    let text = stdout(&out);
+    let cells: Vec<&str> = line_with(&text, "DeepSeek").split_whitespace().collect();
+    assert_eq!(cells, ["*", "ds", "DeepSeek", "-", "-", "-"]);
+    assert!(line_with(&text, "personal@").contains("46%"));
+    assert_eq!(curl.log().matches("api/oauth/usage").count(), 1);
+}
+
+#[test]
+fn plain_list_stays_offline() {
+    let env = two_accounts(1000);
+    let curl = FakeCurl::new(&env);
+    let out = env
+        .command(&["list"])
+        .env("PATH", &curl.dir)
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    assert_eq!(
+        stdout(&out),
+        "* personal  personal@example.com\n  work      work@example.com\n"
+    );
+    assert_eq!(curl.log(), "");
+}

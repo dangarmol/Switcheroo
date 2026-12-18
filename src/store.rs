@@ -82,6 +82,11 @@ impl Store {
         read_optional(&self.dir(name).join(file))
     }
 
+    /// Replaces one saved file of a session.
+    pub fn write_file(&self, name: &str, file: &str, bytes: &[u8]) -> Result<(), String> {
+        write_private(&self.dir(name).join(file), bytes)
+    }
+
     /// Creates an empty session.
     pub fn create(&self, name: &str) -> Result<(), String> {
         create_private_dir(&self.root)?;

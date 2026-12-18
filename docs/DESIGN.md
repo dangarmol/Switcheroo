@@ -81,6 +81,7 @@ Every write is atomic: write a temp file with mode 0600 in the same directory,
 | `new <name> --selfhosted <URL> [--model M]` | Like `new`, but for a self-hosted server. Reads an optional key from stdin like `--byok`, asks the server for its models and writes its `env` keys. |
 | `load <name>` | Saves the live state into the live session, then copies `<name>` in. |
 | `list` | Sessions with their account email, provider or self-hosted model, live one marked. |
+| `list --usage` | Also each claude.ai login's 5-hour and weekly limits. See [Plan limits](#plan-limits). |
 | `current` | The live session. |
 | `remove <name>` | Deletes a session that isn't live. |
 
@@ -175,6 +176,25 @@ Requests go through the system `curl`, as the Keychain goes through
 `security`: no HTTP dependency. The token reaches `curl` on stdin
 (`--config -`), never on its command line.
 
+## Plan limits
+
+`src/usage.rs` gets the numbers for `list --usage` from
+`GET https://api.anthropic.com/api/oauth/usage`, the endpoint Claude Code asks.
+It is undocumented and may change. When it fails, `list` falls back to
+`cachedUsageUtilization`, the copy Claude Code keeps in `.claude.json`, shown
+with its age and only if it belongs to the session's account.
+
+Access tokens last a few hours, so a saved session's has usually expired.
+Switcheroo then renews it like Claude Code does and saves the new tokens in the
+session before using them, because the old refresh token may stop working. It
+never renews the live login, nor a saved copy of it: a running Claude Code
+holds that one in memory and renews it itself. Plain `list` stays offline.
+
+`logged out` is shown only when certain: no login, a refresh token past its
+expiry, or a renewal refused with `invalid_grant`. A saved login whose access
+token is rejected (401) is renewed to find out. Anything else, such as no
+connection, a 429 or another error, is `can't check`.
+
 ## Safety check
 
 Before saving the live state into the live session, `new` and `load` compare
@@ -189,6 +209,9 @@ and names the account it found. `--force` saves anyway.
   memory and may write it back to the live files (refreshed tokens, project
   history). Reloading the window after switching avoids this; the safety check
   catches the account case.
+- `list --usage` may lose a saved login, which then needs a new `/login`, if it
+  is killed between the renewal and the save, or runs at the same time as
+  another `list --usage` or a `load` of that session.
 - Secrets are stored in plain files with mode 0600, the same protection Claude
   Code gives its own credentials on Linux.
 
@@ -219,7 +242,12 @@ Written test-first.
   thread in the test, reached through the real `curl`): one model, a router
   with loaded and unloaded models, the key sent but never printed, several
   models without a terminal, an unknown `--model`, a server that is down or
-  answers with an error, each failure leaving everything as it was.
+  answers with an error, each failure leaving everything as it was;
+  `list --usage` against a fake `curl` script on `PATH`: current numbers, an
+  expired saved login renewed and saved, a failed renewal leaving it as it was
+  and showing cached numbers, a refused renewal told apart from being offline,
+  rate limited or misunderstood, the live login never renewed, tokens kept off
+  the command line and out of the output, plain `list` staying offline.
 - Every path comes from those environment variables, so no test can touch the
   real `~/.claude`.
 - CI runs fmt, clippy (`-D warnings`), tests as a non-root user, the shell

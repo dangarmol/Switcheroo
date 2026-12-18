@@ -105,12 +105,30 @@ switcheroo new deepseek --byok
 # Switch any time, then reload the VSCodium/Coder window
 switcheroo load personal
 switcheroo list
+
+# Also show how much of each account's 5-hour and weekly limits is used
+switcheroo list --usage
 ```
 
 Each session is a full copy of Claude Code's files (`~/.claude.json`,
 `~/.claude/.credentials.json`, `~/.claude/settings.json`), so each one keeps
 its own login, settings and project history. `new` and `load` always save the
 live session first.
+
+`list --usage` asks Anthropic with each session's own login, through `curl`.
+Logins of sessions you are not using expire after a few hours, so it renews
+and saves those first; the live one it leaves to Claude Code. API-key and
+self-hosted sessions show `-`. The status column says what it found:
+
+| Status | Meaning |
+|---|---|
+| `current` | The limits are Anthropic's current numbers. |
+| `logged out` | There is no login, or Anthropic refused to renew it: log in again. |
+| `login expired`, `login rejected` | The login in use needs renewing; Claude Code does that when you next use it. |
+| `can't check: ...` | Offline, too many requests, or another error. The login may be fine. |
+
+In every case but `current`, the limits are the last ones Claude Code saw on
+this machine, and the status says how old they are.
 
 ## Bring your own key
 

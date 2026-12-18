@@ -3,11 +3,9 @@
 //! list. Switcheroo asks the server which models it has (`GET /v1/models`)
 //! and, from llama.cpp, the context size (`GET /props`), through `curl`.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-
 use serde_json::Value;
 
+use crate::curl;
 use crate::providers::MODEL_KEYS;
 
 /// The token written when the server takes no API key: Claude Code needs one
@@ -113,40 +111,10 @@ pub fn label(model: &str, base_url: &str) -> String {
     format!("Self-hosted: {model} at {base_url}")
 }
 
-/// GETs `url` with `curl`, sending `token` as a bearer token.
+/// GETs `url`, sending `token` as a bearer token.
 pub fn get(url: &str, token: &str) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("curl")
-        .args(["--silent", "--show-error", "--fail", "--max-time", "10"])
-        .args(["--config", "-", url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("running curl: {err}"))?;
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(curl_config(token).as_bytes())
-        .map_err(|err| format!("running curl: {err}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|err| format!("running curl: {err}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "GET {url}: {}",
-            err.trim().trim_start_matches("curl: ")
-        ));
-    }
-    Ok(output.stdout)
-}
-
-/// The `curl` config, read from stdin, that sends the token: this keeps it
-/// off the command line.
-fn curl_config(token: &str) -> String {
-    let token = token.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("header = \"Authorization: Bearer {token}\"\n")
+    curl::get(url, &[("Authorization", &format!("Bearer {token}"))])
+        .map_err(|err| format!("GET {url}: {err}"))
 }
 
 #[cfg(test)]
@@ -284,13 +252,5 @@ mod tests {
         for (key, _) in env("http://h:8080", "k", "m", Some(1)) {
             assert!(managed.contains(&key), "{key}");
         }
-    }
-
-    #[test]
-    fn curl_config_quotes_the_token() {
-        assert_eq!(
-            curl_config(r#"a"b\c"#),
-            "header = \"Authorization: Bearer a\\\"b\\\\c\"\n"
-        );
     }
 }
