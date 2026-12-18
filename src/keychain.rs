@@ -146,7 +146,6 @@ fn decode_output(output: &[u8]) -> Vec<u8> {
 pub mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::OnceLock;
     use tempfile::TempDir;
@@ -176,15 +175,20 @@ case $op in
 esac
 "#;
 
-    /// The fake is written once for all tests: writing an executable while
-    /// other test threads spawn processes makes exec fail with ETXTBSY.
+    /// Written by a child process: were it open for writing here while another
+    /// test thread forks, running it could fail with ETXTBSY.
     fn fake_security() -> &'static Path {
         static SCRIPT: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
         let (_dir, script) = SCRIPT.get_or_init(|| {
             let dir = TempDir::new().unwrap();
             let script = dir.path().join("security");
-            fs::write(&script, FAKE_SECURITY).unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            let status = Command::new("sh")
+                .args(["-c", r#"printf %s "$1" > "$2" && chmod 755 "$2""#, "sh"])
+                .arg(FAKE_SECURITY)
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(status.success());
             (dir, script)
         });
         script
