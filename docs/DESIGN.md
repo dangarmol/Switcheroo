@@ -101,6 +101,18 @@ it cannot be read), and `--byok=` completes the provider ids. Dynamic
 completion sits behind clap_complete's `unstable-dynamic` feature, so its API
 may change between clap versions; `Cargo.lock` pins it.
 
+The zsh script registers itself with `compdef`, which exists only once
+`compinit` has run: most frameworks run it, a bare `.zshrc` does not, and
+Ubuntu's global zshrc does while macOS's does not. Fish loads completions on
+demand from `~/.config/fish/completions/`, so its script goes in a file there
+rather than in `config.fish`.
+
+`tests/shell-completion.sh` checks each shell set up exactly as the README
+says, in a throwaway home: fish through its own `complete -C`, zsh and bash by
+calling the function the shell registered (their completion widgets need a
+terminal). It runs zsh without global rc files, so a missing `compinit` fails
+it as it would on macOS.
+
 ### Providers (`--byok`)
 
 `src/providers.rs` holds one row per provider, with data only: an id, a menu
@@ -210,6 +222,7 @@ Written test-first.
   answers with an error, each failure leaving everything as it was.
 - Every path comes from those environment variables, so no test can touch the
   real `~/.claude`.
-- CI runs fmt, clippy (`-D warnings`), tests as a non-root user, coverage,
+- CI runs fmt, clippy (`-D warnings`), tests as a non-root user, the shell
+  completion check in bash, zsh and fish, coverage,
   dependency audit, release build and the GitLab SAST and secret-detection
   scanners.

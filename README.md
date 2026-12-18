@@ -32,14 +32,25 @@ live session first.
 
 ## Shell completion
 
-Tab completes commands, options, provider ids and your session names. Add the
-line for your shell to its startup file:
+Tab completes commands, options, provider ids and your session names. Set it
+up once for your shell, then open a new shell:
 
 ```sh
-source <(COMPLETE=zsh switcheroo)     # ~/.zshrc
-source <(COMPLETE=bash switcheroo)    # ~/.bashrc
-COMPLETE=fish switcheroo | source     # ~/.config/fish/config.fish
+# bash: add to ~/.bashrc
+source <(COMPLETE=bash switcheroo)
+
+# zsh: add to ~/.zshrc, after compinit. Frameworks like oh-my-zsh run
+# compinit for you; otherwise add its line too.
+autoload -Uz compinit && compinit
+source <(COMPLETE=zsh switcheroo)
+
+# fish: run once
+COMPLETE=fish switcheroo > ~/.config/fish/completions/switcheroo.fish
 ```
+
+None of these needs updating later: the shell asks `switcheroo` itself on
+each Tab, so new sessions complete right away. In zsh, a missing compinit
+shows as `command not found: compdef` when the shell starts.
 
 ## Bring your own key
 
@@ -119,5 +130,6 @@ in it:
 ```sh
 scripts/dev cargo test
 scripts/dev cargo clippy --all-targets -- -D warnings
+scripts/dev tests/shell-completion.sh target/debug/switcheroo   # Tab in bash, zsh, fish
 scripts/dev bash         # a shell in the container
 ```
