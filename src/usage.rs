@@ -1,6 +1,7 @@
 //! Plan limits for `list --usage`: the 5-hour session and weekly limits of a
-//! claude.ai login. They come from the endpoint Claude Code itself asks, or,
-//! when that fails, from the copy Claude Code caches in `.claude.json`.
+//! claude.ai login. They come from the endpoint Claude Code itself asks, or
+//! from the copy Claude Code caches in `.claude.json`: for the live login
+//! while that copy is fresh, and for any login when asking fails.
 
 use serde_json::{Value, json};
 
@@ -16,6 +17,9 @@ const OAUTH_BETA: &str = "oauth-2025-04-20";
 
 /// A token this close to expiring counts as expired.
 const EXPIRY_MARGIN_MS: u64 = 60_000;
+
+/// How long Claude Code's cached usage counts as current.
+const FRESH_MS: u64 = 10 * 60_000;
 
 /// Why a login's current limits are unknown.
 #[derive(Debug, PartialEq)]
@@ -101,6 +105,13 @@ pub fn cached(claude_json: &[u8]) -> Option<(Usage, u64)> {
         parse(&cache["utilization"])?,
         cache["fetchedAtMs"].as_u64()?,
     ))
+}
+
+/// The cached usage in a `.claude.json`, if Claude Code fetched it recently
+/// enough to show as current. It refreshes it itself while it runs, and the
+/// endpoint allows each account only a few requests.
+pub fn fresh(claude_json: &[u8], now_ms: u64) -> Option<(Usage, u64)> {
+    cached(claude_json).filter(|(_, fetched_at)| now_ms.saturating_sub(*fetched_at) < FRESH_MS)
 }
 
 /// Asks Anthropic for the limits of the login with this access token.
@@ -408,6 +419,20 @@ mod tests {
         assert_eq!(cached(claude_json("b").as_bytes()), None);
         assert_eq!(cached(b"{}"), None);
         assert_eq!(cached(b"not json"), None);
+    }
+
+    #[test]
+    fn the_cache_is_fresh_for_ten_minutes() {
+        let claude_json = br#"{"oauthAccount":{"accountUuid":"a"},"cachedUsageUtilization":
+            {"fetchedAtMs":1000000,"accountUuid":"a","utilization":
+            {"five_hour":{"utilization":5,"resets_at":null}}}}"#;
+        let (usage, at) = fresh(claude_json, 1_000_000 + 599_999).unwrap();
+        assert_eq!(at, 1_000_000);
+        assert_eq!(usage.session.unwrap().percent, 5.0);
+        assert_eq!(fresh(claude_json, 1_000_000 + 600_000), None);
+        // A clock behind the cache still counts it as fresh.
+        assert!(fresh(claude_json, 0).is_some());
+        assert_eq!(fresh(b"{}", 1_000_000), None);
     }
 
     #[test]

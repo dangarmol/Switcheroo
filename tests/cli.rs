@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
@@ -1298,6 +1299,77 @@ fn list_usage_never_renews_the_live_login() {
     assert_eq!(curl.log(), "");
     assert_eq!(read(&env.credentials()).unwrap(), expired);
     assert_eq!(read(&work).unwrap(), expired);
+}
+
+/// Gives the live `.claude.json` usage that Claude Code fetched `age_ms` ago.
+fn cache_live_usage(env: &Env, age_ms: u64, session: u32, weekly: u32) {
+    let mut claude_json = json(&env.claude_json());
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    claude_json["cachedUsageUtilization"] = serde_json::from_str(&format!(
+        r#"{{"fetchedAtMs":{},"accountUuid":"uuid-personal","utilization":{}}}"#,
+        now_ms - age_ms,
+        usage_json(session, weekly)
+    ))
+    .unwrap();
+    fs::write(env.claude_json(), claude_json.to_string()).unwrap();
+}
+
+#[test]
+fn the_live_login_uses_claude_codes_fresh_numbers() {
+    // Claude Code asks for them itself, and the endpoint allows few requests.
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    curl.usage("live", 2, 46);
+    curl.usage("old", 100, 14);
+    cache_live_usage(&env, 3 * 60_000, 7, 58);
+
+    let out = curl.list_usage(&env);
+
+    assert_ok(&out);
+    let text = stdout(&out);
+    let live = line_with(&text, "personal@");
+    assert!(live.contains("7%") && live.contains("58%"), "{text}");
+    assert!(live.ends_with("  ✓ current · 3m old"), "{text}");
+    assert_eq!(curl.log().matches("Bearer live").count(), 0);
+    assert!(line_with(&text, "work@").contains("100%"), "{text}");
+}
+
+#[test]
+fn the_live_login_asks_when_claude_codes_numbers_are_stale() {
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    curl.usage("live", 2, 46);
+    cache_live_usage(&env, 10 * 60_000, 7, 58);
+
+    let text = stdout(&curl.list_usage(&env));
+
+    let live = line_with(&text, "personal@");
+    assert!(
+        live.contains("46%") && live.ends_with("  ✓ current"),
+        "{text}"
+    );
+    assert_eq!(curl.log().matches("Bearer live").count(), 1);
+}
+
+#[test]
+fn a_rate_limited_live_login_shows_claude_codes_numbers() {
+    let env = two_accounts(FAR_FUTURE);
+    let curl = FakeCurl::new(&env);
+    fs::write(
+        curl.dir.join("usage-live"),
+        "{\"error\":{\"type\":\"rate_limit_error\"}}\n429",
+    )
+    .unwrap();
+    cache_live_usage(&env, 20 * 60_000, 7, 58);
+
+    let text = stdout(&curl.list_usage(&env));
+
+    let live = line_with(&text, "personal@");
+    assert!(live.contains("58%"), "{text}");
+    assert!(live.ends_with("  ? too many requests · 20m old"), "{text}");
 }
 
 #[test]

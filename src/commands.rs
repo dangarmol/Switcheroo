@@ -344,8 +344,17 @@ fn list_usage(store: &Store, paths: &Paths, sessions: &[Listed]) -> Result<(), S
     let mut rows = vec![header.map(|title| Cell::new(title, Style::Dim))];
     let mut warnings = Vec::new();
     for session in sessions {
+        let fresh = session
+            .claude_json
+            .as_deref()
+            .filter(|_| session.live)
+            .and_then(|claude_json| usage::fresh(claude_json, now_ms()));
         let (usage, status) = if !session.claude_login {
             (None, Cell::new("-", Style::Dim))
+        } else if let Some((usage, fetched_at)) = fresh {
+            let mut status = Cell::new("✓ current", Style::Green);
+            status.0.push(age(fetched_at));
+            (Some(usage), status)
         } else {
             match current_usage(store, paths, session) {
                 Ok(usage) => (Some(usage), Cell::new("✓ current", Style::Green)),
@@ -387,11 +396,16 @@ fn cached_usage(session: &Listed, problem: &Problem) -> (Option<Usage>, Cell) {
     let mut status = Cell::new(status, style);
     let cached = session.claude_json.as_deref().and_then(usage::cached);
     let usage = cached.map(|(usage, fetched_at)| {
-        let age = usage::duration(now_ms().saturating_sub(fetched_at) / 1000);
-        status.0.push((format!(" · {age} old"), Style::Dim));
+        status.0.push(age(fetched_at));
         usage
     });
     (usage, status)
+}
+
+/// How old cached usage is, as a part of a status.
+fn age(fetched_at_ms: u64) -> (String, Style) {
+    let age = usage::duration(now_ms().saturating_sub(fetched_at_ms) / 1000);
+    (format!(" · {age} old"), Style::Dim)
 }
 
 /// Asks Anthropic for the limits of a session's claude.ai login. A saved login
