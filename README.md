@@ -119,8 +119,10 @@ live session first.
 
 `list --usage` asks Anthropic with each session's own login, through `curl`.
 Logins of sessions you are not using expire after a few hours, so it renews
-and saves those first; the live one it leaves to Claude Code. API-key and
-self-hosted sessions show `-`.
+and saves those first; the live one it leaves to Claude Code. Claude Code also
+keeps the live login's limits up to date, and Anthropic allows each account
+only a few requests, so while its copy is under 10 minutes old `list --usage`
+shows that one instead of asking. API-key and self-hosted sessions show `-`.
 
 Each limit shows how much is used (green, yellow from 50%, orange
 from 70%, red from 90%, purple when used up) and, after `↻`, the time until it
@@ -128,7 +130,7 @@ resets. The status says what it found:
 
 | Status | Meaning |
 |---|---|
-| `✓ current` | The limits are Anthropic's current numbers. |
+| `✓ current` | The limits are Anthropic's current numbers, or, with an age, Claude Code's copy from the last 10 minutes. |
 | `✗ logged out` | There is no login, or Anthropic refused to renew it: log in again. |
 | `! login expired`, `! login rejected` | The login in use needs renewing; Claude Code does that when you next use it. |
 | `? offline`, `? too many requests`, `? error` | It could not check. The login may be fine. |
