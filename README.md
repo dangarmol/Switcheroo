@@ -5,6 +5,8 @@ VSCodium and Coder extensions: your personal and work logins, and API keys
 from other providers (bring your own key). On macOS the login lives in the
 Keychain; the first switch asks whether `security` may read it.
 
+![switcheroo list --usage with three Claude Code logins, a DeepSeek key and a Qwen key](docs/list-usage.png)
+
 > Status: in development. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install
